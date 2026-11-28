@@ -1,0 +1,543 @@
+# docmd: Design Document
+
+Document-to-Markdown conversion service for a very small user base (2–3 people), run as a local container on a macOS or Windows laptop.
+
+| | |
+|---|---|
+| Status | Draft v1 |
+| Primary dev platform | macOS on Apple Silicon (M4, `linux/arm64` containers) |
+| Secondary target | Windows 11 on x86-64 (`linux/amd64` containers via WSL2) |
+| Conversion engine | Microsoft MarkItDown (default), Pandoc (optional), Docling (optional, "full" image) |
+
+Throughout this document, notes marked **Windows/amd64 note** call out decisions that exist specifically to keep the project portable to Windows on x86-64. Appendix A collects them into a checklist.
+
+---
+
+## 1. Goals and non-goals
+
+### Goals
+
+1. A non-technical user opens a browser, drops in one or more documents, and gets Markdown back, with no Python, venvs, or command line involved.
+2. Supported inputs in v1: PDF, DOCX, PPTX, XLSX, CSV, HTML, JSON, XML, TXT. ODT and EPUB when Pandoc is available.
+3. Runs as a single container on a laptop (macOS arm64 or Windows amd64) with one command or a double-clickable launcher.
+4. Documents never leave the machine. No outbound network calls at runtime.
+5. One codebase that also runs natively (outside a container) on macOS and Windows, so a desktop launcher can be added later without refactoring.
+
+### Non-goals (v1)
+
+- Multi-tenant hosting, user accounts, or persistence of documents or results.
+- Legacy binary formats (`.doc`, `.ppt`, `.xls` via LibreOffice). See section 13.
+- OCR of scanned PDFs in the default ("lite") image. Available only in the "full" image via Docling.
+- Pixel-perfect layout fidelity. The target is clean, structured Markdown (headings, lists, tables), not visual reproduction.
+- TLS termination. If the service is ever exposed beyond localhost, put a reverse proxy in front (section 9.4).
+
+---
+
+## 2. Architecture overview
+
+```
+ Browser (localhost:8080)
+        │  HTML/JS UI, multipart upload
+        ▼
+┌───────────────────────────── container (Linux) ─────────────────────────────┐
+│  uvicorn + FastAPI  (docmd.main)                                            │
+│   ├─ static UI (index.html, app.js, app.css, fonts)                         │
+│   ├─ /api/convert, /api/convert/batch, /api/bundle, /api/info, /healthz     │
+│   ├─ validation: size, extension allowlist, magic bytes, zip-bomb guard     │
+│   └─ runner: asyncio semaphore → spawns worker subprocess with timeout      │
+│              │                                                              │
+│              ▼                                                              │
+│   python -m docmd.worker --engine X --input f --output f.md                │
+│     └─ engines/: markitdown | pandoc (binary) | docling (optional)          │
+│                                                                             │
+│  /tmp (tmpfs): per-request temp dirs, deleted after each request            │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+Key properties:
+
+- **Stateless.** No volumes, no database. Each request gets a private temp dir that is removed when the response is sent.
+- **Process isolation per conversion.** Each conversion runs in a short-lived subprocess so a hung or memory-hungry parse can be killed on timeout without taking down the server (Python threads cannot be killed).
+- **Engine abstraction.** Engines implement one interface; the registry reports which are available at startup.
+
+---
+
+## 3. Technology choices
+
+| Concern | Choice | Rationale |
+|---|---|---|
+| Language/runtime | Python 3.12 | MarkItDown and Docling are Python; 3.12 is well supported by both. |
+| Package/env manager | `uv` with a committed `uv.lock` | Fast, reproducible. The lockfile is universal (resolves for macOS, Linux arm64/amd64, and Windows from one file). |
+| Web framework | FastAPI + uvicorn | Async, multipart support via `python-multipart`, built-in OpenAPI docs for API users. |
+| Frontend | Static HTML + vanilla JS + CSS, no build step | Nothing to compile; works offline; trivial to serve from the package. |
+| Default engine | `markitdown` with selective extras (`pdf`, `docx`, `pptx`, `xlsx`) | Broad format coverage, modest footprint. Verify extra names against the current MarkItDown README before pinning. |
+| Optional engine | Pandoc (binary) | Higher-fidelity DOCX and adds ODT/EPUB/RTF input. |
+| Optional engine | Docling | Better layout, table, and reading-order handling for complex PDFs, plus OCR. Heavy (PyTorch). |
+| Lint/format | `ruff` | Single tool for lint and format. |
+| Tests | `pytest`, `httpx` (FastAPI TestClient) | Standard. |
+| Container | Multi-stage `Dockerfile`, targets `lite` and `full`; `compose.yaml` | One file, two variants. Works with Docker Desktop, OrbStack, Colima, Podman. |
+
+> **Windows/amd64 note:** `uvicorn[standard]` pulls `uvloop`, which does not support Windows. Its dependency marker skips it on Windows, so this is safe, but the code must never import `uvloop` directly or assume it is present.
+
+---
+
+## 4. Repository layout
+
+```
+docmd/
+├── CLAUDE.md                    # Context for Claude Code
+├── README.md                    # User-facing: install Docker, start, use
+├── docs/
+│   ├── DESIGN.md                # This document
+│   └── PLAN.md                  # Phased implementation plan
+├── pyproject.toml
+├── uv.lock
+├── .python-version              # 3.12
+├── .gitattributes               # Line-ending rules (see 11.3)
+├── .gitignore
+├── .dockerignore
+├── .env.example                 # DOCMD_PORT, DOCMD_VARIANT, limits, auth
+├── Dockerfile                   # targets: lite, full
+├── compose.yaml
+├── src/docmd/
+│   ├── __init__.py              # __version__
+│   ├── main.py                  # create_app(): FastAPI factory, static mount
+│   ├── api.py                   # Route handlers
+│   ├── config.py                # Settings from env with defaults
+│   ├── errors.py                # Error codes → HTTP status, JSON shape
+│   ├── validation.py            # Size, allowlist, magic bytes, zip-bomb guard
+│   ├── runner.py                # Semaphore + subprocess spawn with timeout
+│   ├── worker.py                # Subprocess entry point
+│   ├── naming.py                # Safe output filenames (cross-platform)
+│   ├── bundling.py              # Zip assembly + _report.json
+│   ├── engines/
+│   │   ├── __init__.py
+│   │   ├── base.py              # Engine protocol, EngineResult
+│   │   ├── registry.py          # Availability detection, "auto" routing
+│   │   ├── markitdown_engine.py
+│   │   ├── pandoc_engine.py
+│   │   └── docling_engine.py
+│   └── static/
+│       ├── index.html
+│       ├── app.js
+│       ├── app.css
+│       └── fonts/               # Self-hosted woff2 files
+├── tests/
+│   ├── conftest.py
+│   ├── fixtures/                # Small committed sample documents
+│   ├── make_fixtures.py         # Regenerates fixtures
+│   ├── test_validation.py
+│   ├── test_naming.py
+│   ├── test_engines.py
+│   ├── test_runner.py
+│   └── test_api.py
+└── scripts/
+    ├── start-mac.command        # Double-click launcher (macOS)
+    ├── stop-mac.command
+    ├── start-windows.bat        # Double-click launcher (Windows)
+    ├── stop-windows.bat
+    ├── smoke.sh                 # Posts fixtures to a running instance
+    ├── smoke.ps1                # Windows equivalent
+    ├── build-image.sh           # Build for a given platform/variant
+    └── export-image.sh          # docker save → tar for transfer to Windows
+```
+
+Static assets are loaded with `importlib.resources`, never by a hard-coded filesystem path, so the package works inside the container, from a source checkout, and in a future PyInstaller bundle.
+
+---
+
+## 5. Configuration
+
+All configuration comes from environment variables with safe defaults. `config.py` exposes a single frozen settings object.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `DOCMD_HOST` | `0.0.0.0` in container, `127.0.0.1` native | Bind address inside the process. |
+| `DOCMD_PORT` | `8080` | Listen port (also used by compose for the host-side port). |
+| `DOCMD_MAX_UPLOAD_MB` | `50` | Per-file upload limit. |
+| `DOCMD_MAX_BATCH_FILES` | `20` | Files per batch request. |
+| `DOCMD_MAX_UNZIPPED_MB` | `500` | Total uncompressed size allowed for OOXML/EPUB containers. |
+| `DOCMD_TIMEOUT_S` | `120` (lite), `300` (full) | Per-conversion wall-clock limit. |
+| `DOCMD_MAX_CONCURRENT` | `2` | Concurrent conversions (semaphore size). |
+| `DOCMD_DEFAULT_PDF_ENGINE` | `markitdown` (lite), `docling` (full) | Engine used for PDFs when the user selects "Auto". |
+| `DOCMD_AUTH_USER` / `DOCMD_AUTH_PASSWORD` | unset | If both set, HTTP Basic auth is required on all routes except `/healthz`. |
+| `DOCMD_LOG_LEVEL` | `INFO` | Logging level. |
+| `DOCMD_LOG_FILENAMES` | `false` | Whether original filenames appear in logs. |
+
+Compose-only variables (read by `compose.yaml`, not by the app): `DOCMD_VARIANT` (`lite` or `full`), `DOCMD_BIND_HOST` (host interface for the published port, default `127.0.0.1`), and `DOCMD_MEM_LIMIT` (default `2g`; use `6g` for full).
+
+> **Windows/amd64 note:** Read every path-like setting with `pathlib.Path` and get temp space from `tempfile`, never a literal `/tmp`. Inside the container this resolves to `/tmp`; natively on Windows it resolves to `%TEMP%`.
+
+---
+
+## 6. Conversion engines
+
+### 6.1 Interface
+
+```python
+class Engine(Protocol):
+    name: str                          # "markitdown" | "pandoc" | "docling"
+    def is_available(self) -> bool: ...
+    def supported_extensions(self) -> frozenset[str]: ...
+    def convert(self, src: Path, dst: Path) -> EngineResult: ...
+
+@dataclass
+class EngineResult:
+    engine: str
+    title: str | None
+    warnings: list[str]
+```
+
+`convert` writes UTF-8 Markdown (no BOM, LF line endings) to `dst`. Engines raise `ConversionError` with a user-safe message on failure.
+
+### 6.2 Engines
+
+**MarkItDown** (always present). Call it on the local temp file, never on a URL. Construct it with plugins disabled. Do not enable any LLM or Azure Document Intelligence integrations; those would send content off-machine. Check how the current release handles embedded images (it may emit truncated data URIs or placeholders) and normalize the output so image references are either omitted or replaced with a clear placeholder such as `![image](image-1)`. Image extraction is a later enhancement (section 13).
+
+**Pandoc** (optional; present in both images). Invoked as a subprocess: `pandoc -f <fmt> -t gfm --wrap=none <src> -o <dst>`. Available when `shutil.which("pandoc")` finds it. Used automatically for ODT, EPUB, and RTF, and selectable for DOCX and HTML.
+
+**Docling** (optional; "full" image only). Available when `import docling` succeeds. Handles PDF, DOCX, PPTX, HTML, and images; OCR enabled. Models are baked into the image at build time so no runtime downloads occur.
+
+> **Windows/amd64 note:** `shutil.which("pandoc")` finds `pandoc.exe` on Windows natively, so availability detection works unchanged outside the container. Never shell out through `sh -c`; always pass an argument list to `subprocess` / `asyncio.create_subprocess_exec`.
+
+### 6.3 "Auto" routing
+
+| Extension | Auto engine | Notes |
+|---|---|---|
+| `.pdf` | `DOCMD_DEFAULT_PDF_ENGINE` | Docling in "full", MarkItDown in "lite". |
+| `.docx`, `.pptx`, `.xlsx`, `.csv`, `.html`, `.htm`, `.json`, `.xml`, `.txt` | markitdown | |
+| `.odt`, `.epub`, `.rtf` | pandoc | Rejected with a clear message if Pandoc is missing. |
+| `.doc`, `.ppt`, `.xls` | none | Rejected: "Save as .docx/.pptx/.xlsx and try again." |
+
+If the user explicitly picks an engine that does not support the file's type, return `unsupported_for_engine` rather than silently falling back.
+
+---
+
+## 7. Execution model
+
+### 7.1 Request flow (single file)
+
+1. Stream the upload to a per-request temp dir (`tempfile.mkdtemp(prefix="docmd-")`), enforcing `DOCMD_MAX_UPLOAD_MB` while streaming, not after.
+2. Validate (section 9.2).
+3. Resolve the engine (6.3).
+4. Acquire the semaphore. If the wait exceeds 30 s, return `busy` (503).
+5. Spawn `python -m docmd.worker --engine E --input SRC --output DST` with `asyncio.create_subprocess_exec`. Wait with `asyncio.wait_for(..., DOCMD_TIMEOUT_S)`.
+6. On timeout, kill the process (and wait for it to exit) and return `timeout` (504).
+7. On non-zero exit, read the worker's structured stderr (one JSON line) and map it to `conversion_failed` (422).
+8. On success, return the Markdown with headers (section 8). Always remove the temp dir in a `finally` block or background task.
+
+### 7.2 Worker
+
+The worker imports only the selected engine, so a MarkItDown conversion never pays the import cost of Docling. It writes the result file, prints a one-line JSON summary (`engine`, `title`, `warnings`, `duration_ms`) to stdout, and exits 0. On failure it prints `{"error": "...", "code": "..."}` to stderr and exits non-zero.
+
+On Linux the worker sets `resource.setrlimit(RLIMIT_AS, ...)` to cap memory (default 2 GB lite, 6 GB full).
+
+> **Windows/amd64 note:** The `resource` module does not exist on Windows. Guard the rlimit call with `if sys.platform.startswith("linux")`. Inside the container this always applies; in a future native Windows build, memory is bounded only by the timeout. Also use `sys.executable` to spawn the worker, never `"python"`, so it works in venvs, containers, and PyInstaller bundles alike.
+
+### 7.3 Performance expectations
+
+Subprocess startup plus MarkItDown import costs roughly 1–2 s per conversion. That is acceptable for 2–3 users. Docling import and model load can take considerably longer per subprocess; if that proves painful, the follow-up is a small persistent worker pool for Docling (section 13). Measure and record actual numbers during Phase 6.
+
+---
+
+## 8. HTTP API
+
+All error responses share one shape:
+
+```json
+{ "error": { "code": "too_large", "message": "This file is larger than 50 MB." } }
+```
+
+| Code | HTTP | When |
+|---|---|---|
+| `unsupported_type` | 415 | Extension not in allowlist, or magic bytes don't match. |
+| `unsupported_for_engine` | 415 | Explicit engine can't handle this type. |
+| `engine_unavailable` | 400 | Requested engine isn't installed in this image. |
+| `too_large` | 413 | Upload exceeds limit, or zip contents exceed `DOCMD_MAX_UNZIPPED_MB`. |
+| `too_many_files` | 413 | Batch exceeds `DOCMD_MAX_BATCH_FILES`. |
+| `conversion_failed` | 422 | Engine raised an error. |
+| `busy` | 503 | Could not acquire a slot within 30 s. |
+| `timeout` | 504 | Conversion exceeded `DOCMD_TIMEOUT_S`. |
+| `unauthorized` | 401 | Basic auth enabled and credentials missing/wrong. |
+
+### Endpoints
+
+**`GET /`** serves the UI.
+
+**`GET /healthz`** returns `{"status": "ok"}`. No auth. Used by the container healthcheck.
+
+**`GET /api/info`** returns version, image variant, available engines, the extension list per engine, and current limits. The UI uses this to populate the engine selector and accepted-types hint.
+
+**`POST /api/convert`** (multipart): fields `file` (required) and `engine` (`auto` default). Returns `200 text/markdown; charset=utf-8` with:
+- `Content-Disposition: attachment; filename="report.md"; filename*=UTF-8''<encoded>`
+- `X-Docmd-Engine`, `X-Docmd-Duration-Ms`, and `X-Docmd-Warnings` (count)
+
+**`POST /api/convert/batch`** (multipart): fields `files` (repeated) and `engine`. Returns `application/zip` containing one `.md` per input plus `_report.json` listing per-file status, engine, duration, and error. Individual failures do not fail the batch. Intended for scripted use.
+
+**`POST /api/bundle`** (JSON): `{"files": [{"name": "report.md", "content": "..."}]}`. Returns a zip of already-converted Markdown. The UI uses this for "Download all" so nothing is converted twice. Limit total body to 50 MB.
+
+> **Windows/amd64 note (filenames):** `naming.py` must produce output names that are valid on Windows even though the server runs on Linux, because users download them to Windows. Strip `<>:"/\|?*` and control characters, trim trailing dots and spaces, avoid reserved names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`), cap length at 150 characters, and de-duplicate within a zip (`report.md`, `report (2).md`). Python's `zipfile` sets the UTF-8 flag for non-ASCII names, which Windows Explorer honors.
+
+---
+
+## 9. Security
+
+The threat model is modest (trusted users, local machine), but the service parses untrusted file formats, so the basics matter.
+
+### 9.1 Network exposure
+
+Compose publishes the port on `127.0.0.1` only. Nothing is reachable from the LAN by default. The app makes no outbound calls at runtime; Docling models are baked into the "full" image at build time.
+
+### 9.2 Input validation
+
+- Extension allowlist (from the registry).
+- Magic-byte check: `%PDF-` for PDF; `PK\x03\x04` for OOXML/ODT/EPUB containers; for OOXML also confirm `[Content_Types].xml` exists in the archive.
+- Zip-bomb guard for zip-based formats: sum `file_size` across the central directory and reject over `DOCMD_MAX_UNZIPPED_MB`; reject more than 10,000 members.
+- Size enforced while streaming the upload.
+- Never pass user-controlled strings to a shell. Original filenames are used only for the output name, after sanitizing.
+
+### 9.3 Container hardening
+
+Non-root user (UID 10001), `read_only: true` root filesystem, `tmpfs` at `/tmp`, `cap_drop: [ALL]`, `security_opt: [no-new-privileges:true]`, a `pids_limit`, and a memory limit. Verify during Phase 6 that Docling runs with a read-only root (point its caches at `/tmp` and set offline flags such as `HF_HUB_OFFLINE=1`); relax only what's necessary and document it.
+
+### 9.4 Optional LAN sharing
+
+If one laptop serves the other users, set `DOCMD_BIND_HOST=0.0.0.0` in `.env` (used by compose for the published port) and set both auth variables. Traffic is plain HTTP on the LAN; acceptable for a trusted office network, otherwise front it with Caddy for TLS.
+
+> **Windows/amd64 note:** Binding on `0.0.0.0` on Windows triggers a Windows Defender Firewall prompt and may need an inbound rule for the port. Corporate-managed laptops may block this entirely.
+
+### 9.5 Logging and privacy
+
+Structured JSON logs to stdout: request id, extension, size, engine, duration, outcome. No document content is ever logged. Filenames are omitted unless `DOCMD_LOG_FILENAMES=true`.
+
+---
+
+## 10. User interface
+
+### 10.1 Brief
+
+- **Audience:** two or three colleagues who are not comfortable with a command line.
+- **Primary job:** drop a document in, take a Markdown file out.
+- **Character:** a precise, calm workbench, like a drafting table: quiet surfaces, one clear place to act, unambiguous status.
+
+### 10.2 Layout
+
+Single page, left-aligned, max content width ~880 px.
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│ docmd                                    Engine  [ Auto ▾ ] │
+│                                                             │
+│ ┌─────────────────────────────────────────────────────────┐ │
+│ │  Drop documents here, or choose files                   │ │
+│ │  PDF, Word, PowerPoint, Excel, HTML, CSV · up to 50 MB  │ │
+│ └─────────────────────────────────────────────────────────┘ │
+│                                                             │
+│  report.pdf      Converted in 2.1 s     Preview  Download   │
+│  deck.pptx       Converting…                                │
+│  notes.doc       .doc isn't supported. Save it as .docx     │
+│                  in Word, then try again.                   │
+│                                                             │
+│  [ Download all as .zip ]                    Clear list     │
+│ ─────────────────────────────────────────────────────────── │
+│  report.md                                   Copy Markdown  │
+│ ┌─────────────────────────────────────────────────────────┐ │
+│ │ # Quarterly report                                      │ │
+│ │ ...                                                     │ │
+│ └─────────────────────────────────────────────────────────┘ │
+└─────────────────────────────────────────────────────────────┘
+```
+
+Behavior: files are converted one request per file (sequentially from the client) so each row shows its own status. Results are kept in memory in the page; "Download all as .zip" sends them to `/api/bundle`. The preview shows raw Markdown in v1; a rendered toggle is a later enhancement.
+
+### 10.3 Visual tokens
+
+Spend the boldness in one place: the drop zone, styled like a drafting sheet with a dashed blueprint-blue border and generous whitespace. Everything else stays quiet.
+
+| Token | Light | Dark |
+|---|---|---|
+| `--paper` (background) | `#F5F7FA` | `#121A23` |
+| `--ink` (text) | `#1B2B3A` | `#E6EDF5` |
+| `--graphite` (secondary text) | `#5A6B7B` | `#9AA9B8` |
+| `--rule` (borders) | `#D3DCE6` | `#2A3845` |
+| `--blueprint` (accent, focus, drop zone) | `#2457C5` | `#7AA2FF` |
+| `--ok` | `#1F7A4D` | `#4CC38A` |
+| `--error` | `#B42318` | `#F97066` |
+
+All colors are CSS variables on `:root`, with dark values under `@media (prefers-color-scheme: dark)` and `color-scheme: light dark`.
+
+Typography: Atkinson Hyperlegible Next for UI text and Atkinson Hyperlegible Mono for the Markdown preview. One family, chosen for legibility, with the mono variant keeping the preview coherent with the rest of the page. Self-host the `woff2` files (verify the license, SIL OFL, and include it); do not load fonts from a CDN, since the container may run offline.
+
+### 10.4 Copy
+
+Sentence case, plain verbs, and actions that keep their name through the flow: "Download all as .zip", "Copy Markdown" → "Copied". Errors say what happened and how to fix it, without apologizing:
+
+- "This file is larger than 50 MB."
+- ".doc isn't supported. Save it as .docx in Word, then try again."
+- "Conversion stopped after 120 seconds. Try a smaller file, or switch the engine to Docling for complex PDFs."
+- "This file doesn't look like a real PDF. It may be damaged or renamed."
+
+Empty state: the drop zone itself is the invitation; no extra illustration.
+
+### 10.5 Quality floor
+
+Drop zone is a keyboard-operable control wrapping a hidden `<input type="file" multiple>`; visible focus rings in `--blueprint`; status updates announced through an `aria-live="polite"` region; `prefers-reduced-motion` respected; usable down to 360 px wide.
+
+---
+
+## 11. Containerization
+
+### 11.1 Dockerfile (multi-stage)
+
+```
+base     python:3.12-slim-<debian release> (pin by digest)
+         + uv copied from the official uv image (pin version)
+         + non-root user 10001
+         + ARG TARGETARCH  (set automatically by buildx: amd64 | arm64)
+
+deps-lite  uv sync --frozen --no-dev --no-install-project (markitdown extras)
+deps-full  deps-lite + uv sync --extra docling ; prefetch Docling models into /opt/models
+
+pandoc   download pandoc release tarball for linux-${TARGETARCH}; copy binary only
+
+lite     base + deps-lite venv + pandoc + src  → CMD uvicorn docmd.main:app
+full     base + deps-full venv + pandoc + models + src
+```
+
+Healthcheck uses Python (`python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz')"`) so no `curl` is needed in the slim image.
+
+> **Windows/amd64 note (native binaries):** Anything downloaded in the Dockerfile must select its artifact by `TARGETARCH`. Pandoc publishes `linux-amd64` and `linux-arm64` tarballs, so the URL is templated on `${TARGETARCH}`. Never hard-code `arm64` because the dev machine is an M4.
+
+> **Windows/amd64 note (PyTorch):** On `linux/amd64`, the default PyPI `torch` wheel pulls in CUDA libraries and adds several GB. Configure uv to take `torch` from the CPU-only index (`https://download.pytorch.org/whl/cpu`) on Linux, using an explicit index plus a `sys_platform == 'linux'` source marker in `pyproject.toml`. On `linux/arm64` the default wheel is already CPU-only. On macOS (native dev), keep the default PyPI wheel so MPS works.
+
+> **M4 note (GPU):** Containers on macOS cannot use the Apple GPU (MPS). Docling in the container runs CPU-only. The M4 CPU handles this reasonably; if GPU acceleration is ever needed, run natively outside the container.
+
+### 11.2 compose.yaml
+
+```yaml
+services:
+  docmd:
+    image: docmd:${DOCMD_VARIANT:-lite}
+    build:
+      context: .
+      target: ${DOCMD_VARIANT:-lite}
+    ports:
+      - "${DOCMD_BIND_HOST:-127.0.0.1}:${DOCMD_PORT:-8080}:8080"
+    env_file: [.env]          # optional; defaults apply if absent
+    read_only: true
+    tmpfs:
+      - /tmp:size=1g
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    mem_limit: ${DOCMD_MEM_LIMIT:-2g}   # set 6g for full
+    restart: unless-stopped
+```
+
+(`env_file` must tolerate a missing `.env`; use the long-form `required: false` if the Compose version supports it, otherwise ship a default `.env` copied from `.env.example` by the launcher scripts.)
+
+Use only features supported by both Docker Compose v2 and `podman compose`, so Windows users can use Podman Desktop if Docker Desktop licensing is a problem. No volumes and no bind mounts.
+
+### 11.3 Line endings (`.gitattributes`)
+
+```
+* text=auto eol=lf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.command text eol=lf
+*.png binary
+*.woff2 binary
+*.pdf binary
+*.docx binary
+*.pptx binary
+*.xlsx binary
+```
+
+> **Windows/amd64 note:** Without this, a Windows checkout can convert shell scripts and the Dockerfile to CRLF, which breaks them inside the Linux container (`/bin/sh^M: bad interpreter`). Batch files, in contrast, are most reliable with CRLF.
+
+### 11.4 Container runtimes
+
+| | macOS (M4) | Windows 11 (amd64) |
+|---|---|---|
+| Runtime options | Docker Desktop, OrbStack, Colima | Docker Desktop (WSL2 backend), Podman Desktop, Rancher Desktop |
+| Image platform | `linux/arm64` (native) | `linux/amd64` (native) |
+| Install needs | Admin rights for Docker Desktop | Admin rights, virtualization enabled in firmware, WSL2 installed |
+| Memory | Set in runtime's VM settings | WSL2 VM memory via `%UserProfile%\.wslconfig`; raise for the full image |
+| Licensing | Docker Desktop requires a paid subscription for larger orgs (>250 employees or >$10M revenue); OrbStack has its own commercial terms | Same Docker Desktop terms; Podman Desktop and Rancher Desktop are free |
+
+### 11.5 Getting the image onto Windows
+
+Three supported routes, in order of preference for this user base:
+
+1. **Build on the Windows laptop** from a source checkout: `docker compose build`. Native amd64, no registry, no emulation. Best when the Windows user (or you, remotely) can run one command.
+2. **Build on the M4 for amd64 and transfer a tar:** `docker buildx build --platform linux/amd64 --target lite -t docmd:lite --load .` then `docker save docmd:lite -o docmd-lite-amd64.tar`. On Windows, the launcher runs `docker load -i` if the image is missing. The amd64 build runs under emulation on the M4 (enable "Use Rosetta for x86_64/amd64 emulation" in Docker Desktop to speed it up); the "full" image is slow to build this way.
+3. **Push a multi-arch image to a private registry** with `docker buildx build --platform linux/amd64,linux/arm64 --push`. Most convenient long-term, but requires a registry. Optional.
+
+---
+
+## 12. Launchers for non-technical users
+
+Each launcher: checks that the container runtime is running (prints a plain-language message if not), creates `.env` from `.env.example` if missing, loads the image from a bundled tar if present and the image is absent, runs `docker compose up -d`, polls `/healthz` for up to 60 s, then opens the browser at `http://localhost:<port>`.
+
+- `scripts/start-mac.command` / `stop-mac.command`: committed with the executable bit set.
+- `scripts/start-windows.bat` / `stop-windows.bat`: plain batch, no PowerShell, which sidesteps execution-policy restrictions on managed laptops.
+
+> **macOS note:** A `.command` file downloaded from the internet or received by email gets quarantined by Gatekeeper; first run needs right-click → Open. Files from a git checkout are not quarantined.
+
+> **Windows/amd64 note:** Batch files must use CRLF (11.3), must `cd /d "%~dp0\.."` so they work when double-clicked from Explorer, and should detect the runtime with `docker info >nul 2>&1`. Use `start "" http://localhost:%PORT%` to open the browser.
+
+A **release bundle** for a non-technical Windows user is a zip containing `compose.yaml`, `.env.example`, the `scripts/` launchers, and `docmd-lite-amd64.tar`. They install Docker Desktop once, unzip, and double-click `start-windows.bat`.
+
+---
+
+## 13. Future enhancements (not in v1)
+
+- **Image extraction:** write embedded images to an `images/` folder and return a zip with Markdown plus images.
+- **Rendered preview:** vendor a Markdown renderer and sanitizer locally (no CDN) for a "Rendered" toggle.
+- **Legacy formats:** a third image variant with LibreOffice headless to pre-convert `.doc/.ppt/.xls` to OOXML (adds several hundred MB).
+- **Persistent Docling worker pool:** keep models loaded between conversions to remove per-request load time.
+- **Native desktop launcher (option 2):** PyInstaller bundle that starts uvicorn on `127.0.0.1` and opens the browser. Must be built separately on macOS and Windows (no cross-compilation), and needs code signing to avoid Gatekeeper/SmartScreen friction. Feasible only because of the portability rules in this document.
+- **CI:** GitHub Actions on Linux amd64 and arm64 runners to test both architectures.
+
+---
+
+## 14. Testing strategy
+
+| Layer | What | How |
+|---|---|---|
+| Unit | `naming`, `validation`, `config`, engine routing | pytest, pure functions |
+| Engine | Each engine converts each fixture; assert on content (a heading text, a table cell, a slide title), not exact output | pytest, skip if engine unavailable |
+| Runner | Timeout kills the worker; non-zero exit maps to `conversion_failed`; semaphore limits concurrency | pytest with a fake slow engine |
+| API | Status codes, headers, error shape, batch report, bundle naming | FastAPI TestClient |
+| Container smoke | Post every fixture to a running container; check 200 and non-empty output | `scripts/smoke.sh`, `scripts/smoke.ps1` |
+| Cross-arch | Run the smoke test against the amd64 image on the M4 (`--platform linux/amd64`, emulated) and natively on a Windows laptop | Manual per release |
+
+Fixtures are small, generated by `tests/make_fixtures.py` (python-docx, python-pptx, openpyxl, fpdf2 as dev dependencies) and committed, so tests don't depend on regeneration. Include one Unicode-heavy file name and content sample, one empty document, one corrupt file, and one renamed file (e.g. `.txt` renamed to `.pdf`).
+
+---
+
+## 15. Versioning
+
+- App version in `pyproject.toml`, exposed via `docmd.__version__` and `/api/info`.
+- Image tags: `docmd:<version>-lite`, `docmd:<version>-full`, plus moving `docmd:lite` / `docmd:full`.
+- Pin MarkItDown, Docling, Pandoc, the uv image, and the Python base image. Upgrade deliberately and re-run the full test and smoke suite.
+
+---
+
+## Appendix A: Windows/amd64 portability checklist
+
+- [ ] `uv.lock` resolves for macOS arm64, Linux arm64, Linux amd64, and Windows amd64.
+- [ ] No direct `uvloop` import; `uvicorn[standard]` markers handle Windows.
+- [ ] Temp paths via `tempfile`, all paths via `pathlib`; no literal `/tmp`.
+- [ ] Worker spawned with `sys.executable`; argument lists only, never a shell.
+- [ ] `resource.setrlimit` guarded by a Linux platform check.
+- [ ] Pandoc detected via `shutil.which` (works with `pandoc.exe`).
+- [ ] Output filenames valid on Windows (reserved names, forbidden chars, length).
+- [ ] Dockerfile downloads keyed on `TARGETARCH`.
+- [ ] `torch` from the CPU index on Linux (avoids CUDA wheels on amd64).
+- [ ] `.gitattributes` enforces LF for scripts/Dockerfile, CRLF for `.bat`/`.ps1`.
+- [ ] Batch launchers use `%~dp0`, no PowerShell dependency.
+- [ ] Compose features compatible with Docker Desktop and Podman; no bind mounts.
+- [ ] WSL2 memory documented for the full image.
+- [ ] Firewall implications documented for LAN mode.
+- [ ] amd64 image smoke-tested (emulated on M4 and native on Windows).

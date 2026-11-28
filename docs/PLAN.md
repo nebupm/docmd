@@ -1,0 +1,271 @@
+# docmd: Implementation Plan
+
+Companion to `docs/DESIGN.md`. Each phase is sized for one focused Claude Code session, ends in a working, tested state, and gets its own commit (or short-lived branch).
+
+Development happens on macOS (M4). Windows/amd64 work is called out explicitly where it applies and is concentrated in Phase 5.
+
+---
+
+## How to use this plan with Claude Code
+
+1. Put `DESIGN.md` and `PLAN.md` in `docs/`, and `CLAUDE.md` at the repo root. Claude Code reads `CLAUDE.md` automatically at the start of a session.
+2. Work one phase per session. Start with a prompt like: *"Read docs/DESIGN.md and docs/PLAN.md. Propose how you'll implement Phase N before writing code."* Review the proposal, then let it implement.
+3. At the end of each phase, have Claude run the phase's verification commands and tick the acceptance criteria in this file.
+4. If an implementation decision diverges from the design, update `DESIGN.md` in the same commit so the docs stay authoritative.
+5. Commit per phase: `git commit -m "phase N: <summary>"`.
+
+---
+
+## Prerequisites (macOS, once)
+
+```bash
+brew install uv pandoc git
+# Container runtime: pick one
+brew install --cask docker      # Docker Desktop
+# or: brew install orbstack
+# or: brew install colima docker docker-compose docker-buildx && colima start --cpu 4 --memory 8
+```
+
+If using Docker Desktop on the M4: Settings → General → enable "Use Rosetta for x86_64/amd64 emulation on Apple Silicon". This speeds up amd64 image builds and runs in Phase 5.
+
+---
+
+## Phase 0: Repository scaffold
+
+**Goal:** an empty but correctly configured project.
+
+Tasks:
+- `uv init --package docmd`, Python pinned to 3.12 (`.python-version`).
+- `src/docmd/` layout per DESIGN §4 with empty modules.
+- Runtime deps: `fastapi`, `uvicorn[standard]`, `python-multipart`, `markitdown[pdf,docx,pptx,xlsx]` (verify extra names in the current MarkItDown README).
+- Dev deps (dependency group): `pytest`, `httpx`, `ruff`, `python-docx`, `python-pptx`, `openpyxl`, `fpdf2`.
+- `ruff` config in `pyproject.toml` (line length 100, sensible rule set).
+- `.gitattributes` exactly as in DESIGN §11.3. **Windows/amd64:** this must exist before any scripts are committed.
+- `.gitignore`, `.dockerignore` (exclude `.venv`, `.git`, `tests/`, `docs/`, `*.tar`).
+- `.env.example` with every variable from DESIGN §5, commented.
+- `src/docmd/__init__.py` with `__version__ = "0.1.0"`.
+
+Verify:
+```bash
+uv sync
+uv run ruff check . && uv run ruff format --check .
+uv run python -c "import docmd, markitdown; print(docmd.__version__)"
+```
+
+Acceptance:
+- [ ] `uv.lock` committed.
+- [ ] Lint passes on an empty project.
+- [ ] `.gitattributes` present and correct.
+
+---
+
+## Phase 1: Core library (engines, validation, naming)
+
+**Goal:** convert a file to Markdown from Python, with no web layer.
+
+Tasks:
+- `config.py`: frozen settings from env with defaults (DESIGN §5). Use `pathlib` and `tempfile` only.
+- `engines/base.py`: `Engine` protocol, `EngineResult`, `ConversionError`.
+- `engines/markitdown_engine.py`: local-file conversion, plugins disabled, no LLM/Azure features. Normalize image references to placeholders (DESIGN §6.2). Output UTF-8, LF, no BOM.
+- `engines/pandoc_engine.py`: subprocess with an argument list; available via `shutil.which`.
+- `engines/registry.py`: availability detection and "auto" routing table (DESIGN §6.3).
+- `validation.py`: extension allowlist, magic bytes, OOXML `[Content_Types].xml` check, zip-bomb guard.
+- `naming.py`: Windows-safe output names and in-zip de-duplication (DESIGN §8 filename note).
+- `errors.py`: error codes and HTTP status mapping.
+- `tests/make_fixtures.py` and committed fixtures: docx (headings, list, table), pptx (3 slides), xlsx (2 sheets), pdf (heading + paragraph + simple table), csv, html, odt (via pandoc in the generator if available, otherwise skip), plus corrupt, empty, renamed, and Unicode-named files.
+- Tests: `test_naming.py`, `test_validation.py`, `test_engines.py` (content assertions, not golden output).
+
+Verify:
+```bash
+uv run python tests/make_fixtures.py
+uv run pytest -q
+```
+
+Acceptance:
+- [ ] Every fixture converts via its auto engine, or fails with the documented error code.
+- [ ] `naming.py` tests cover reserved names (`CON.docx` → safe), forbidden characters, trailing dots, length cap, and de-duplication.
+- [ ] Zip-bomb guard rejects an archive whose declared uncompressed size exceeds the limit.
+
+---
+
+## Phase 2: Worker, runner, and API
+
+**Goal:** a working HTTP API with process isolation.
+
+Tasks:
+- `worker.py`: `python -m docmd.worker --engine E --input SRC --output DST`. Imports only the selected engine. JSON summary on stdout; JSON error on stderr; exit codes per DESIGN §7.2. `resource.setrlimit` behind a Linux check. **Windows/amd64:** the guard is mandatory.
+- `runner.py`: asyncio semaphore (`DOCMD_MAX_CONCURRENT`), 30 s acquire timeout → `busy`, `asyncio.create_subprocess_exec(sys.executable, "-m", "docmd.worker", ...)`, `wait_for` timeout → kill and `timeout`.
+- `api.py`: `/healthz`, `/api/info`, `/api/convert`, `/api/convert/batch`, `/api/bundle` exactly per DESIGN §8, including headers and `Content-Disposition` with `filename*`.
+- Streamed upload with an enforced size limit; per-request temp dir always cleaned up.
+- Optional HTTP Basic auth when both auth env vars are set (`/healthz` exempt), using constant-time comparison.
+- Structured JSON logging (DESIGN §9.5).
+- `main.py`: `create_app()` factory.
+- Tests: `test_runner.py` (fake slow engine to prove timeout kill; concurrency limit), `test_api.py` (status codes, error shape, batch `_report.json`, bundle naming, auth on/off).
+
+Verify:
+```bash
+uv run pytest -q
+uv run uvicorn docmd.main:create_app --factory --port 8080
+curl -s localhost:8080/api/info | python -m json.tool
+curl -s -F file=@tests/fixtures/sample.docx localhost:8080/api/convert -o /tmp/out.md && head /tmp/out.md
+```
+
+Acceptance:
+- [ ] A conversion exceeding the timeout is killed and returns 504; no orphan processes remain (`ps` check).
+- [ ] An 80 MB upload is rejected with 413 before being fully written to disk.
+- [ ] Batch with one corrupt file returns 200 with the failure recorded in `_report.json`.
+- [ ] OpenAPI docs render at `/docs`.
+
+---
+
+## Phase 3: Web UI
+
+**Goal:** the single-page UI from DESIGN §10.
+
+Tasks:
+- `static/index.html`, `app.css`, `app.js`, served via `importlib.resources`.
+- Visual tokens, light/dark via `prefers-color-scheme`, and typography exactly as DESIGN §10.3. Download Atkinson Hyperlegible Next and Atkinson Hyperlegible Mono `woff2` files into `static/fonts/` with their license file. No CDN references anywhere.
+- Drop zone as a keyboard-operable control wrapping `<input type="file" multiple>`; accepted types from `/api/info`.
+- Engine selector populated from `/api/info` (hide engines that aren't available).
+- Per-file rows with status; sequential client-side conversion; per-file Download and Preview; "Download all as .zip" via `/api/bundle`; "Clear list".
+- Raw Markdown preview in a monospace pane with "Copy Markdown" → "Copied".
+- Error messages from DESIGN §10.4, mapped from API error codes.
+- `aria-live` status region, visible focus, reduced-motion support, works at 360 px.
+
+Verify (manual, in browser):
+- Drop all fixtures at once; confirm per-row status, errors for corrupt/`.doc` files, and that the zip contains correctly named files.
+- Toggle macOS appearance between light and dark.
+- Tab through the whole page without a mouse.
+
+Acceptance:
+- [ ] No network requests other than to the app itself (check the browser dev tools Network tab).
+- [ ] All error codes produce the documented plain-language message.
+- [ ] Downloaded filenames match `naming.py` rules.
+
+---
+
+## Phase 4: Container (arm64, local on the M4)
+
+**Goal:** `docker compose up` runs the lite image on the Mac.
+
+Tasks:
+- Multi-stage `Dockerfile` per DESIGN §11.1 with `lite` target (the `full` target comes in Phase 6). Pin the Python base image and uv image versions.
+- Pandoc stage that downloads the release tarball for `linux-${TARGETARCH}`. **Windows/amd64:** never hard-code `arm64`.
+- Non-root user 10001, Python-based `HEALTHCHECK`.
+- `compose.yaml` per DESIGN §11.2 (localhost-only port, read-only root, tmpfs, cap_drop, no-new-privileges, pids and memory limits). No volumes.
+- `scripts/smoke.sh`: waits for `/healthz`, posts every fixture, reports pass/fail per file.
+
+Verify:
+```bash
+docker compose build
+docker compose up -d
+docker compose ps            # healthy
+./scripts/smoke.sh
+docker image ls docmd        # record image size in DESIGN §11
+docker compose down
+```
+
+Acceptance:
+- [ ] Container reports healthy and runs as UID 10001 (`docker compose exec docmd id`).
+- [ ] Smoke test passes for all valid fixtures.
+- [ ] The port is not reachable from another machine on the LAN by default.
+- [ ] Image size recorded.
+
+---
+
+## Phase 5: Windows/amd64 portability
+
+**Goal:** the same project runs on a Windows 11 x86-64 laptop.
+
+Tasks:
+- Build and run the amd64 image on the M4 under emulation:
+  ```bash
+  docker buildx build --platform linux/amd64 --target lite -t docmd:lite-amd64 --load .
+  docker run --rm --platform linux/amd64 -p 127.0.0.1:8081:8080 docmd:lite-amd64
+  DOCMD_PORT=8081 ./scripts/smoke.sh
+  ```
+- `scripts/build-image.sh` (args: platform, variant) and `scripts/export-image.sh` (`docker save` → `docmd-<variant>-<arch>.tar`).
+- `scripts/smoke.ps1`: PowerShell equivalent of `smoke.sh` (for you, not end users).
+- Launchers per DESIGN §12: `start-mac.command`, `stop-mac.command`, `start-windows.bat`, `stop-windows.bat`. Check executable bits on `.command` files (`git update-index --chmod=+x`).
+- Release bundle script: zip of `compose.yaml`, `.env.example`, `scripts/` launchers, and the amd64 tar.
+- `README.md` sections for end users: install Docker Desktop (or Podman Desktop), unzip, double-click start; troubleshooting (runtime not running, port in use, WSL2 memory, firewall prompt, Gatekeeper on macOS).
+- Confirm `uv.lock` contains wheels for `win_amd64`, `manylinux` x86_64, and `manylinux` aarch64 for every native dependency (onnxruntime, lxml, pandas, etc.).
+
+On a Windows 11 laptop (native amd64):
+```bat
+git clone <repo> && cd docmd
+docker compose build
+docker compose up -d
+powershell -ExecutionPolicy Bypass -File scripts\smoke.ps1
+```
+Then test the release bundle path separately on a clean machine: install Docker Desktop, unzip, double-click `start-windows.bat`.
+
+Acceptance:
+- [ ] amd64 image passes the smoke test under emulation on the M4.
+- [ ] amd64 image passes the smoke test natively on Windows 11.
+- [ ] `start-windows.bat` works when double-clicked from Explorer, including when the image must be loaded from the tar.
+- [ ] Downloaded `.md` and `.zip` files open correctly on Windows (Unicode names intact, readable in Notepad).
+- [ ] Every item in DESIGN Appendix A ticked.
+
+---
+
+## Phase 6: Full image (Docling + OCR)
+
+**Goal:** an optional heavier variant for difficult and scanned PDFs.
+
+Tasks:
+- `engines/docling_engine.py`: PDF/DOCX/PPTX/HTML/image support, OCR enabled, no runtime downloads.
+- `pyproject.toml`: optional `docling` extra. **Windows/amd64:** configure `torch` from the CPU-only PyTorch index for Linux using an explicit uv index and a `sys_platform == 'linux'` source marker; keep the default wheel on macOS.
+- Dockerfile `full` target: install the extra, prefetch Docling models into `/opt/models` at build time (check the current Docling docs for the model prefetch command), set cache env vars to `/tmp`, and set `HF_HUB_OFFLINE=1`.
+- Verify the full image works with `read_only: true`; adjust tmpfs size or env vars as needed and record any relaxations in DESIGN §9.3.
+- `DOCMD_DEFAULT_PDF_ENGINE=docling` and `DOCMD_TIMEOUT_S=300` defaults in the full image.
+- Add a scanned-PDF fixture (an image-only PDF) and a two-column PDF fixture.
+- Measure per-conversion latency for both images and record it in DESIGN §7.3.
+
+Verify:
+```bash
+DOCMD_VARIANT=full DOCMD_MEM_LIMIT=6g docker compose build
+DOCMD_VARIANT=full DOCMD_MEM_LIMIT=6g docker compose up -d
+./scripts/smoke.sh
+docker image ls docmd
+```
+Then repeat the amd64 build from Phase 5 for the full target, confirming no CUDA libraries are present (`pip list` inside the image shows no `nvidia-*` packages).
+
+Acceptance:
+- [ ] Scanned PDF produces readable text in the full image and a clear "no text found" warning in the lite image.
+- [ ] No outbound network traffic at runtime (test by running the container with networking restricted, or by watching the runtime's network stats).
+- [ ] amd64 full image contains no CUDA wheels.
+- [ ] Image sizes and latencies recorded.
+
+---
+
+## Phase 7: Hardening and handover
+
+Tasks:
+- Review error handling paths for leaked temp dirs (run a batch with failures and confirm `/tmp` is empty afterward).
+- Run a concurrency test: three simultaneous batch uploads; confirm `busy` behavior and no crashes.
+- Add an `X-Request-Id` header echoed from logs, to make user reports traceable.
+- Final pass on `README.md` (end-user guide) and `DESIGN.md` (reflects what was built).
+- Tag `v0.1.0`; build and export release bundles for macOS (arm64) and Windows (amd64).
+
+Acceptance:
+- [ ] No temp files remain after any failure scenario.
+- [ ] README lets a non-technical user go from zero to a converted file without help.
+- [ ] Tagged release with both bundles.
+
+---
+
+## Effort estimate
+
+| Phase | Rough effort with Claude Code |
+|---|---|
+| 0: Scaffold | < 1 hour |
+| 1: Core library | 2–4 hours |
+| 2: Worker, runner, API | 3–5 hours |
+| 3: Web UI | 2–4 hours |
+| 4: Container (arm64) | 1–2 hours |
+| 5: Windows/amd64 | 2–4 hours (plus access to a Windows laptop) |
+| 6: Full image | 3–6 hours (build times dominate) |
+| 7: Hardening | 1–2 hours |
+
+Phases 0–5 deliver a complete, portable lite service. Phase 6 is optional and can be deferred until someone actually needs scanned-PDF support.
