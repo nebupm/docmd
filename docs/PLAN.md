@@ -84,9 +84,11 @@ uv run pytest -q
 ```
 
 Acceptance:
-- [ ] Every fixture converts via its auto engine, or fails with the documented error code.
-- [ ] `naming.py` tests cover reserved names (`CON.docx` → safe), forbidden characters, trailing dots, length cap, and de-duplication.
-- [ ] Zip-bomb guard rejects an archive whose declared uncompressed size exceeds the limit.
+- [x] Every fixture converts via its auto engine, or fails with the documented error code.
+- [x] `naming.py` tests cover reserved names (`CON.docx` → safe), forbidden characters, trailing dots, length cap, and de-duplication.
+- [x] Zip-bomb guard rejects an archive whose declared uncompressed size exceeds the limit.
+
+Notes: `lxml` is capped below 6.2 via `[tool.uv] constraint-dependencies` because 6.2.0 breaks MarkItDown's DOCX pre-processing (see DESIGN §3). MarkItDown does not raise on a PDF that has a valid `%PDF-` header but a garbage body; it returns the raw text. Magic-byte validation catches renamed files but not this case.
 
 ---
 

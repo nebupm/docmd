@@ -77,6 +77,8 @@ Key properties:
 | Tests | `pytest`, `httpx` (FastAPI TestClient) | Standard. |
 | Container | Multi-stage `Dockerfile`, targets `lite` and `full`; `compose.yaml` | One file, two variants. Works with Docker Desktop, OrbStack, Colima, Podman. |
 
+> **Dependency pin:** `lxml` is capped below 6.2 (`[tool.uv] constraint-dependencies`). lxml 6.2.0 makes MarkItDown 0.1.9's DOCX pre-processing drop XML namespace prefixes, so every `.docx` fails with "Could not find the body element". 6.0.2, 6.1.x and 5.4.0 work. Lift the cap once MarkItDown or lxml fixes it, and re-run the engine tests.
+
 > **Windows/amd64 note:** `uvicorn[standard]` pulls `uvloop`, which does not support Windows. Its dependency marker skips it on Windows, so this is safe, but the code must never import `uvloop` directly or assume it is present.
 
 ---
@@ -157,7 +159,7 @@ All configuration comes from environment variables with safe defaults. `config.p
 | `DOCMD_MAX_UPLOAD_MB` | `50` | Per-file upload limit. |
 | `DOCMD_MAX_BATCH_FILES` | `20` | Files per batch request. |
 | `DOCMD_MAX_UNZIPPED_MB` | `500` | Total uncompressed size allowed for OOXML/EPUB containers. |
-| `DOCMD_TIMEOUT_S` | `120` (lite), `300` (full) | Per-conversion wall-clock limit. |
+| `DOCMD_TIMEOUT_S` | `120` (lite), `300` (full) | Per-conversion wall-clock limit. The code default is the lite value; the full image sets its own via `ENV`. |
 | `DOCMD_MAX_CONCURRENT` | `2` | Concurrent conversions (semaphore size). |
 | `DOCMD_DEFAULT_PDF_ENGINE` | `markitdown` (lite), `docling` (full) | Engine used for PDFs when the user selects "Auto". |
 | `DOCMD_AUTH_USER` / `DOCMD_AUTH_PASSWORD` | unset | If both set, HTTP Basic auth is required on all routes except `/healthz`. |
@@ -192,9 +194,9 @@ class EngineResult:
 
 ### 6.2 Engines
 
-**MarkItDown** (always present). Call it on the local temp file, never on a URL. Construct it with plugins disabled. Do not enable any LLM or Azure Document Intelligence integrations; those would send content off-machine. Check how the current release handles embedded images (it may emit truncated data URIs or placeholders) and normalize the output so image references are either omitted or replaced with a clear placeholder such as `![image](image-1)`. Image extraction is a later enhancement (section 13).
+**MarkItDown** (always present). Call it on the local temp file, never on a URL. Construct it with plugins disabled. Do not enable any LLM or Azure Document Intelligence integrations; those would send content off-machine. Check how the current release handles embedded images (it may emit truncated data URIs or placeholders) and normalize the output so image references are either omitted or replaced with a clear placeholder such as `![image](image-1)`. Image extraction is a later enhancement (section 13). Every image reference, whether Markdown syntax or a raw HTML `<img>` tag (Pandoc emits these for sized images), becomes `![alt](image-N)`, with `alt` defaulting to `image`. A document that yields no text still succeeds, with a "No text was found" warning. MarkItDown does not raise on a PDF with a valid header but a garbage body; it returns the raw text, so magic-byte validation is the main defence against bad PDFs.
 
-**Pandoc** (optional; present in both images). Invoked as a subprocess: `pandoc -f <fmt> -t gfm --wrap=none <src> -o <dst>`. Available when `shutil.which("pandoc")` finds it. Used automatically for ODT, EPUB, and RTF, and selectable for DOCX and HTML.
+**Pandoc** (optional; present in both images). Invoked as a subprocess: `pandoc -f <fmt> -t gfm --wrap=none <src> -o <dst>`. Available when `shutil.which("pandoc")` finds it. Used automatically for ODT, EPUB, and RTF, and selectable for DOCX and HTML. Runs with `--sandbox` so it cannot read other local files or fetch URLs, and empty anchor spans are stripped from its output.
 
 **Docling** (optional; "full" image only). Available when `import docling` succeeds. Handles PDF, DOCX, PPTX, HTML, and images; OCR enabled. Models are baked into the image at build time so no runtime downloads occur.
 
@@ -209,7 +211,7 @@ class EngineResult:
 | `.odt`, `.epub`, `.rtf` | pandoc | Rejected with a clear message if Pandoc is missing. |
 | `.doc`, `.ppt`, `.xls` | none | Rejected: "Save as .docx/.pptx/.xlsx and try again." |
 
-If the user explicitly picks an engine that does not support the file's type, return `unsupported_for_engine` rather than silently falling back.
+If the user explicitly picks an engine that does not support the file's type, return `unsupported_for_engine` rather than silently falling back. The one exception is configuration: if `DOCMD_DEFAULT_PDF_ENGINE` names an engine that isn't installed (for example `docling` in the lite image), "Auto" falls back to MarkItDown for PDFs. Extension validation uses the extensions of every known engine, so a type whose engine is missing returns `engine_unavailable` rather than `unsupported_type`.
 
 ---
 

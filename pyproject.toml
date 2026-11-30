@@ -39,3 +39,9 @@ dev = [
     "python-pptx>=1.0.2",
     "ruff>=0.17.6",
 ]
+
+[tool.uv]
+# lxml 6.2.0 breaks MarkItDown 0.1.9's DOCX pre-processing: namespace prefixes are
+# dropped, so every .docx fails with "Could not find the body element".
+# 6.0.2 and 5.4.0 work. Lift this once MarkItDown or lxml fixes it.
+constraint-dependencies = ["lxml<6.2"]
