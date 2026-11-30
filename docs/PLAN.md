@@ -53,9 +53,11 @@ uv run python -c "import docmd, markitdown; print(docmd.__version__)"
 ```
 
 Acceptance:
-- [ ] `uv.lock` committed.
-- [ ] Lint passes on an empty project.
-- [ ] `.gitattributes` present and correct.
+- [x] `uv.lock` created (committed with the Phase 0 commit).
+- [x] Lint passes on an empty project.
+- [x] `.gitattributes` present and correct.
+
+Notes: `ruff` excludes `docs/` (the design doc contains an illustrative Python snippet). `magika` (a MarkItDown dependency) has no dedicated linux-aarch64 wheel and relies on its `py3-none-any` wheel; confirm it works in the Phase 4 arm64 build.
 
 ---
 

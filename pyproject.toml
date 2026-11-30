@@ -1,0 +1,41 @@
+[project]
+name = "docmd"
+version = "0.1.0"
+description = "Document-to-Markdown conversion service with a small web UI and HTTP API."
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.165.0",
+    "markitdown[docx,pdf,pptx,xlsx]>=0.1.9",
+    "python-multipart>=0.0.34",
+    "uvicorn[standard]>=0.55.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/docmd"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+extend-exclude = ["docs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = [
+    "fpdf2>=2.9.0",
+    "httpx>=0.29.0",
+    "openpyxl>=3.1.5",
+    "pytest>=9.2.0",
+    "python-docx>=1.2.0",
+    "python-pptx>=1.0.2",
+    "ruff>=0.17.6",
+]
