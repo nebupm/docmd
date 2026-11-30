@@ -8,3 +8,9 @@ docs/
 .ruff_cache
 .pytest_cache
 __pycache__
+scripts/
+release/
+Dockerfile
+compose.yaml
+*.md
+.env.example

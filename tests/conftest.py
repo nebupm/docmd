@@ -47,6 +47,9 @@ sys.exit(1)
 sys.stderr.write("Traceback (most recent call last): /secret/path leaked\\n")
 os._exit(3)
 """,
+    "sigkill": """
+os.kill(os.getpid(), 9)
+""",
     "tracked": """
 log = os.environ["DOCMD_TEST_LOG"]
 def mark(word):

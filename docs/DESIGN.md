@@ -159,14 +159,14 @@ All configuration comes from environment variables with safe defaults. `config.p
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `DOCMD_HOST` | `0.0.0.0` in container, `127.0.0.1` native | Bind address inside the process. |
-| `DOCMD_PORT` | `8080` | Listen port (also used by compose for the host-side port). |
+| `DOCMD_HOST` | `0.0.0.0` in container, `127.0.0.1` native | Informational: the container's `CMD` passes `--host 0.0.0.0` to uvicorn. For a native run, pass `--host` yourself. |
+| `DOCMD_PORT` | `8080` | Host-side port in compose. The container always listens on 8080; for a native run, pass `--port` to uvicorn. |
 | `DOCMD_MAX_UPLOAD_MB` | `50` | Per-file upload limit. |
 | `DOCMD_MAX_BATCH_FILES` | `20` | Files per batch request. |
 | `DOCMD_MAX_UNZIPPED_MB` | `500` | Total uncompressed size allowed for OOXML/EPUB containers. |
 | `DOCMD_TIMEOUT_S` | `120` (lite), `300` (full) | Per-conversion wall-clock limit. The code default is the lite value; the full image sets its own via `ENV`. |
 | `DOCMD_MAX_CONCURRENT` | `2` | Concurrent conversions (semaphore size). |
-| `DOCMD_WORKER_MEM_MB` | `2048` (lite), `6144` (full) | Address-space cap for each conversion subprocess. Linux only; the full image sets its own value via `ENV`. |
+| `DOCMD_WORKER_MEM_MB` | `0` (off) | Optional memory cap for each conversion subprocess, in MB. Linux only. `0` means no cap: the container memory limit (`DOCMD_MEM_LIMIT`) is the real guard. When set, it applies `RLIMIT_DATA`. |
 | `DOCMD_DEFAULT_PDF_ENGINE` | `markitdown` (lite), `docling` (full) | Engine used for PDFs when the user selects "Auto". |
 | `DOCMD_AUTH_USER` / `DOCMD_AUTH_PASSWORD` | unset | If both set, HTTP Basic auth is required on all routes except `/healthz`. |
 | `DOCMD_LOG_LEVEL` | `INFO` | Logging level. |
@@ -238,13 +238,17 @@ If the user explicitly picks an engine that does not support the file's type, re
 
 The worker imports only the selected engine, so a MarkItDown conversion never pays the import cost of Docling. It writes the result file, prints a one-line JSON summary (`engine`, `title`, `warnings`, `duration_ms`) to stdout, and exits 0. On failure it prints `{"error": "...", "code": "..."}` to stderr and exits non-zero.
 
-On Linux the worker sets `resource.setrlimit(RLIMIT_AS, ...)` to cap memory (default 2 GB lite, 6 GB full).
+There is no per-worker memory cap by default. The guards are the container's memory limit (the kernel OOM-kills the largest process, normally the worker), the per-conversion timeout, the pids limit, and `restart: unless-stopped`. A worker killed by SIGKILL that we did not send (we only send it on timeout or client disconnect, which return their own errors) is reported as "This file needs more memory than is available"; that is a heuristic, since another process could have sent the signal. Setting `DOCMD_WORKER_MEM_MB` above 0 adds a Linux-only cap using `resource.setrlimit(RLIMIT_DATA, ...)`.
+
+> **Why not `RLIMIT_AS` (measured in Phase 4):** it caps *address space*, not memory in use. A trivial conversion uses about 150–170 MB resident but reserves about 1.3 GB of address space (16 threads' stacks plus glibc malloc arenas), and that reservation grows with the CPU count. Below about 1 GB the worker hung until the timeout instead of failing. `RLIMIT_DATA` (writable private memory) passed at 1024 MB and failed cleanly at 512 MB and below, so it is the opt-in mechanism. With the cap on and too low, a C library such as OpenBLAS may print its own error and exit, in which case the user sees the generic "stopped unexpectedly" message. In a container limited to 140 MB the DOCX worker was OOM-killed, the request returned 422 with the memory message, and the server stayed up and served the next request.
 
 > **Windows/amd64 note:** The `resource` module does not exist on Windows. Guard the rlimit call with `if sys.platform.startswith("linux")`. Inside the container this always applies; in a future native Windows build, memory is bounded only by the timeout. Also use `sys.executable` to spawn the worker, never `"python"`, so it works in venvs, containers, and PyInstaller bundles alike.
 
 ### 7.3 Performance expectations
 
-Subprocess startup plus MarkItDown import costs roughly 1–2 s per conversion. That is acceptable for 2–3 users. Docling import and model load can take considerably longer per subprocess; if that proves painful, the follow-up is a small persistent worker pool for Docling (section 13). Measure and record actual numbers during Phase 6.
+Subprocess startup plus MarkItDown import costs roughly 1–2 s per conversion in the original estimate. That is acceptable for 2–3 users. Docling import and model load can take considerably longer per subprocess; if that proves painful, the follow-up is a small persistent worker pool for Docling (section 13). Measure and record actual numbers during Phase 6.
+
+**Measured (lite, arm64, Docker Desktop on an M4, small fixtures, 7 runs each):** MarkItDown formats 570–670 ms wall-clock per request (worker about 410–500 ms, most of it interpreter start and imports); Pandoc formats about 150 ms. Idle container: about 125 MiB, 21 processes. Large documents will take longer than these fixtures.
 
 ---
 
@@ -311,7 +315,7 @@ FastAPI's interactive `/docs` and `/redoc` pages are disabled: they load Swagger
 
 ### 9.3 Container hardening
 
-Non-root user (UID 10001), `read_only: true` root filesystem, `tmpfs` at `/tmp`, `cap_drop: [ALL]`, `security_opt: [no-new-privileges:true]`, a `pids_limit`, and a memory limit. Verify during Phase 6 that Docling runs with a read-only root (point its caches at `/tmp` and set offline flags such as `HF_HUB_OFFLINE=1`); relax only what's necessary and document it.
+Non-root user (UID 10001), `read_only: true` root filesystem, `tmpfs` at `/tmp`, `cap_drop: [ALL]`, `security_opt: [no-new-privileges:true]`, a `pids_limit`, and a memory limit. Verified in Phase 4 for the lite image: it runs with all of these, `/tmp` is mounted `noexec,nosuid,nodev` by default and nothing needs to execute from it, and caches and `HOME` point at `/tmp`. The container also runs with `init: true`: when a timed-out worker's process group is killed, its Pandoc child is re-parented to PID 1, which must reap it (measured: 2 zombies without an init process, 0 with one). Verify during Phase 6 that Docling runs with a read-only root (point its caches at `/tmp` and set offline flags such as `HF_HUB_OFFLINE=1`); relax only what's necessary and document it.
 
 ### 9.4 Optional LAN sharing
 
@@ -425,9 +429,13 @@ Healthcheck uses Python (`python -c "import urllib.request; urllib.request.urlop
 
 > **M4 note (GPU):** Containers on macOS cannot use the Apple GPU (MPS). Docling in the container runs CPU-only. The M4 CPU handles this reasonably; if GPU acceleration is ever needed, run natively outside the container.
 
+> **Image size (lite, linux/arm64, measured in Phase 4):** 909 MB on disk, 201 MB compressed. The Pandoc binary is 174 MB of that (about 19%), and the Python environment is 351 MB (pandas 83 MB, onnxruntime 63 MB, numpy 39 MB). Pandoc is pinned to 3.14 with per-architecture SHA-256 values in the Dockerfile. The base image is pinned by digest (Debian 13, Python 3.12.16) and `uv` to 0.13.9; upgrading any pin is deliberate and must be followed by the test and smoke suites.
+
 ### 11.2 compose.yaml
 
 ```yaml
+name: docmd
+
 services:
   docmd:
     image: docmd:${DOCMD_VARIANT:-lite}
@@ -436,7 +444,10 @@ services:
       target: ${DOCMD_VARIANT:-lite}
     ports:
       - "${DOCMD_BIND_HOST:-127.0.0.1}:${DOCMD_PORT:-8080}:8080"
-    env_file: [.env]          # optional; defaults apply if absent
+    env_file:
+      - path: .env
+        required: false      # defaults apply if absent
+    init: true               # reaps grandchildren left by a killed worker
     read_only: true
     tmpfs:
       - /tmp:size=1g
@@ -447,7 +458,7 @@ services:
     restart: unless-stopped
 ```
 
-(`env_file` must tolerate a missing `.env`; use the long-form `required: false` if the Compose version supports it, otherwise ship a default `.env` copied from `.env.example` by the launcher scripts.)
+(`env_file` must tolerate a missing `.env`. The long form with `required: false` is used and was verified with Docker Compose v5.7; if a runtime rejects it, ship a default `.env` copied from `.env.example` by the launcher scripts.)
 
 Use only features supported by both Docker Compose v2 and `podman compose`, so Windows users can use Podman Desktop if Docker Desktop licensing is a problem. No volumes and no bind mounts.
 

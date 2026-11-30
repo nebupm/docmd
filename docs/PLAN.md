@@ -123,7 +123,7 @@ Acceptance:
 Notes:
 - Upload limits are enforced by a streaming parser (`uploads.py`), not `UploadFile`, which would spool the whole body to disk first. `tests/test_uploads.py` shows an 8 MB body cut off after about 17 of 128 chunks.
 - The worker runs in its own process group (POSIX) and the runner kills the whole group, so a Pandoc grandchild cannot outlive a timeout. Tests cover timeout and client-disconnect cancellation.
-- Not yet verified on Linux: `RLIMIT_AS` (default 2048 MB via `DOCMD_WORKER_MEM_MB`) can break libraries that reserve large virtual address ranges (onnxruntime via `magika`). Confirm in the Phase 4 container build and raise the default if needed.
+- The worker memory cap was originally `RLIMIT_AS` at 2048 MB; Phase 4 measured it and replaced it. See the Phase 4 notes and DESIGN §7.2.
 - Starlette's test client prints a deprecation warning suggesting `httpx2`. Harmless for now.
 
 ---
@@ -181,10 +181,20 @@ docker compose down
 ```
 
 Acceptance:
-- [ ] Container reports healthy and runs as UID 10001 (`docker compose exec docmd id`).
-- [ ] Smoke test passes for all valid fixtures.
-- [ ] The port is not reachable from another machine on the LAN by default.
-- [ ] Image size recorded.
+- [x] Container reports healthy and runs as UID 10001 (`docker compose exec docmd id`).
+- [x] Smoke test passes for all valid fixtures.
+- [x] The port is not reachable from another machine on the LAN by default.
+- [x] Image size recorded.
+
+Results (lite, linux/arm64, Docker Desktop on an M4):
+- `docker compose ps` shows healthy; `id` gives `uid=10001(docmd)`; root filesystem is read-only; `/tmp` is a 1 GB `noexec` tmpfs; no `.env` file is needed. `scripts/smoke.sh` passes 20 of 20 checks (all 17 fixtures, batch, bundle, info).
+- LAN: the port answers on `127.0.0.1` and does not answer on the Mac's LAN address (connection times out).
+- No network needed: with `--network none --read-only --cap-drop ALL`, 11 of 11 valid fixtures convert.
+- Image: 909 MB on disk, 201 MB compressed (Pandoc 174 MB, Python environment 351 MB). Latency about 0.6 s per MarkItDown conversion and 0.15 s per Pandoc conversion (DESIGN §7.3, §11).
+- `init: true` added to compose: killing a timed-out worker's process group left 2 zombie processes with no init process and 0 with one.
+- Resolved: `magika` runs fine on arm64 using its generic wheel.
+
+Decided (worker memory cap): `RLIMIT_AS` measures address space, not memory in use. Real usage is about 150–170 MB, but address space is about 1.3 GB and scales with CPU count, and below about 1 GB the worker hangs instead of failing. Per-file results in the container (8 CPUs): `RLIMIT_AS` passes at 1536 MB and above, is flaky at 1024 MB (one hang) and hangs at 768 MB; `RLIMIT_DATA` passes at 1024 MB and fails cleanly at 512 MB and below. Chosen: no per-worker cap by default, with the container memory limit, timeout and pids limit as the guards; `DOCMD_WORKER_MEM_MB` is an opt-in `RLIMIT_DATA` cap; an unexpected SIGKILL maps to a memory message. Verified in the container: smoke test 20/20 with no cap; with the container limited to 140 MB the DOCX worker was OOM-killed, the response was 422 with the memory message, and the server kept serving. To revisit in Phase 5 with a Windows laptop's core count.
 
 ---
 

@@ -26,7 +26,7 @@ class Settings:
     max_unzipped_mb: int = 500
     timeout_s: int = 120
     max_concurrent: int = 2
-    worker_mem_mb: int = 2048
+    worker_mem_mb: int = 0  # 0 = no per-worker cap; the container memory limit is the guard
     default_pdf_engine: str = "markitdown"
     auth_user: str | None = None
     auth_password: str | None = None
@@ -62,7 +62,7 @@ class Settings:
             max_unzipped_mb=_int(e, "DOCMD_MAX_UNZIPPED_MB", d.max_unzipped_mb),
             timeout_s=_int(e, "DOCMD_TIMEOUT_S", d.timeout_s),
             max_concurrent=_int(e, "DOCMD_MAX_CONCURRENT", d.max_concurrent),
-            worker_mem_mb=_int(e, "DOCMD_WORKER_MEM_MB", d.worker_mem_mb),
+            worker_mem_mb=_int(e, "DOCMD_WORKER_MEM_MB", d.worker_mem_mb, minimum=0),
             default_pdf_engine=(
                 _text(e, "DOCMD_DEFAULT_PDF_ENGINE") or d.default_pdf_engine
             ).lower(),
@@ -80,7 +80,14 @@ def _text(env: Mapping[str, str], name: str) -> str | None:
     return value.strip()
 
 
-def _int(env: Mapping[str, str], name: str, default: int, *, maximum: int | None = None) -> int:
+def _int(
+    env: Mapping[str, str],
+    name: str,
+    default: int,
+    *,
+    minimum: int = 1,
+    maximum: int | None = None,
+) -> int:
     raw = _text(env, name)
     if raw is None:
         return default
@@ -88,8 +95,8 @@ def _int(env: Mapping[str, str], name: str, default: int, *, maximum: int | None
         value = int(raw)
     except ValueError:
         raise ValueError(f"{name} must be a whole number, got {raw!r}") from None
-    if value < 1 or (maximum is not None and value > maximum):
-        limit = f"between 1 and {maximum}" if maximum else "at least 1"
+    if value < minimum or (maximum is not None and value > maximum):
+        limit = f"between {minimum} and {maximum}" if maximum else f"at least {minimum}"
         raise ValueError(f"{name} must be {limit}, got {value}")
     return value
 

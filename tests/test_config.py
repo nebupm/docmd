@@ -71,3 +71,16 @@ def test_every_error_code_has_a_status() -> None:
 
 def test_error_body_shape() -> None:
     assert error_body(ErrorCode.TOO_LARGE, "x") == {"error": {"code": "too_large", "message": "x"}}
+
+
+def test_worker_memory_cap_is_off_by_default_and_zero_is_valid() -> None:
+    assert Settings.from_env({}).worker_mem_mb == 0
+    assert Settings.from_env({"DOCMD_WORKER_MEM_MB": "0"}).worker_mem_mb == 0
+    assert Settings.from_env({"DOCMD_WORKER_MEM_MB": "1024"}).worker_mem_mb == 1024
+
+
+def test_worker_memory_cap_rejects_negative_and_other_settings_still_need_one() -> None:
+    with pytest.raises(ValueError, match="DOCMD_WORKER_MEM_MB must be at least 0"):
+        Settings.from_env({"DOCMD_WORKER_MEM_MB": "-1"})
+    with pytest.raises(ValueError, match="DOCMD_TIMEOUT_S must be at least 1"):
+        Settings.from_env({"DOCMD_TIMEOUT_S": "0"})

@@ -12,7 +12,7 @@ import pytest
 from docmd import worker
 from docmd.config import Settings
 from docmd.errors import DocmdError, ErrorCode
-from docmd.runner import CRASH_MESSAGE, Runner
+from docmd.runner import CRASH_MESSAGE, OUT_OF_MEMORY_MESSAGE, Runner
 
 posix_only = pytest.mark.skipif(os.name != "posix", reason="process groups are POSIX-only")
 
@@ -254,3 +254,51 @@ def test_timeout_hint_never_suggests_the_engine_that_just_timed_out(
     message = timeout_message(fake_worker("slow"), tmp_path, "docling", suggest_docling=True)
     assert "Docling" not in message
     assert message.endswith("Try a smaller or simpler file.")
+
+
+# --- out-of-memory handling and the opt-in cap ------------------------------------------------
+
+
+@posix_only
+def test_unexpected_sigkill_is_reported_as_out_of_memory(
+    fake_worker: Callable, tmp_path: Path
+) -> None:
+    runner = make_runner(fake_worker("sigkill"))
+    with pytest.raises(DocmdError) as exc:
+        run(runner.convert("markitdown", tmp_path / "in", tmp_path / "out"))
+    assert exc.value.code is ErrorCode.CONVERSION_FAILED
+    assert exc.value.message == OUT_OF_MEMORY_MESSAGE
+
+
+@posix_only
+def test_our_own_timeout_kill_is_not_mistaken_for_out_of_memory(
+    fake_worker: Callable, tmp_path: Path
+) -> None:
+    runner = make_runner(fake_worker("slow"))
+    with pytest.raises(DocmdError) as exc:
+        run(runner.convert("markitdown", tmp_path / "in", tmp_path / "out", timeout_s=1))
+    assert exc.value.code is ErrorCode.TIMEOUT
+    assert exc.value.message != OUT_OF_MEMORY_MESSAGE
+
+
+def test_worker_applies_no_limit_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    import resource
+
+    calls: list[tuple] = []
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(resource, "setrlimit", lambda *args: calls.append(args))
+    worker._limit_memory(0)
+    assert calls == []
+
+
+def test_worker_opt_in_cap_uses_rlimit_data_not_address_space(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import resource
+
+    calls: list[tuple] = []
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(resource, "setrlimit", lambda *args: calls.append(args))
+    worker._limit_memory(512)
+    mb = 512 * 1024 * 1024
+    assert calls == [(resource.RLIMIT_DATA, (mb, mb))]

@@ -1,0 +1,23 @@
+name: docmd
+
+services:
+  docmd:
+    image: docmd:${DOCMD_VARIANT:-lite}
+    build:
+      context: .
+      target: ${DOCMD_VARIANT:-lite}
+    ports:
+      # Host side is localhost-only unless DOCMD_BIND_HOST is changed (see DESIGN 9.4).
+      - "${DOCMD_BIND_HOST:-127.0.0.1}:${DOCMD_PORT:-8080}:8080"
+    env_file:
+      - path: .env
+        required: false
+    init: true # reaps the grandchildren left behind when a timed-out worker is killed
+    read_only: true
+    tmpfs:
+      - /tmp:size=1g
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    mem_limit: ${DOCMD_MEM_LIMIT:-2g} # use 6g for the full image
+    restart: unless-stopped

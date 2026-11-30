@@ -35,15 +35,22 @@ OUT_OF_MEMORY = "This file needs more memory than is allowed. Try a smaller or s
 
 
 def _limit_memory(megabytes: int) -> None:
-    """Cap the address space on Linux. The ``resource`` module does not exist on Windows."""
-    if not sys.platform.startswith("linux"):
+    """Optionally cap writable memory on Linux; 0 (the default) means no cap.
+
+    The container's memory limit is the real guard. This opt-in cap uses
+    ``RLIMIT_DATA``, which counts writable private memory. ``RLIMIT_AS`` was
+    rejected: it counts reserved address space (thread stacks, malloc arenas),
+    grows with the CPU count, and made the worker hang instead of fail.
+    The ``resource`` module does not exist on Windows.
+    """
+    if megabytes <= 0 or not sys.platform.startswith("linux"):
         return
     import resource
 
     limit = megabytes * 1024 * 1024
     # If a lower hard limit is already in force, keep that one.
     with contextlib.suppress(ValueError, OSError):
-        resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+        resource.setrlimit(resource.RLIMIT_DATA, (limit, limit))
 
 
 def _load_engine(name: str):

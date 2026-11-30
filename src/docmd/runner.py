@@ -21,6 +21,9 @@ ACQUIRE_TIMEOUT_S = 30.0
 
 BUSY_MESSAGE = "The server is busy converting other files. Wait a moment and try again."
 CRASH_MESSAGE = "The converter stopped unexpectedly. The file may be damaged or too complex."
+OUT_OF_MEMORY_MESSAGE = (
+    "This file needs more memory than is available. Try a smaller or simpler file."
+)
 
 
 @dataclass(frozen=True)
@@ -101,7 +104,7 @@ class Runner:
                 await _kill(proc)
 
         if proc.returncode != 0:
-            raise _error_from_stderr(stderr)
+            raise _error_from_stderr(stderr, proc.returncode)
         summary = _last_json_line(stdout)
         if summary is None or not dst.exists():
             raise DocmdError(ErrorCode.CONVERSION_FAILED, CRASH_MESSAGE)
@@ -134,12 +137,15 @@ def _last_json_line(data: bytes) -> dict[str, Any] | None:
     return None
 
 
-def _error_from_stderr(stderr: bytes) -> DocmdError:
+def _error_from_stderr(stderr: bytes, returncode: int | None = None) -> DocmdError:
     """Map the worker's structured error line to a ``DocmdError``.
 
-    Anything that isn't a well-formed error line (a crash, an OOM kill, an
-    argparse failure) becomes a generic ``conversion_failed``; raw stderr is
-    never shown to the user.
+    Anything that isn't a well-formed error line (a crash, an argparse failure)
+    becomes a generic ``conversion_failed``; raw stderr is never shown to the user.
+    A worker that was SIGKILLed when we did not send the signal (we only do that on
+    timeout or cancellation, which return different errors) is most likely the
+    kernel's out-of-memory killer, so it gets the memory message. That is a
+    heuristic: another process could have sent the signal.
     """
     data = _last_json_line(stderr)
     if data and isinstance(data.get("error"), str):
@@ -148,4 +154,6 @@ def _error_from_stderr(stderr: bytes) -> DocmdError:
         except ValueError:
             code = ErrorCode.CONVERSION_FAILED
         return DocmdError(code, data["error"])
+    if hasattr(signal, "SIGKILL") and returncode == -signal.SIGKILL:
+        return DocmdError(ErrorCode.CONVERSION_FAILED, OUT_OF_MEMORY_MESSAGE)
     return DocmdError(ErrorCode.CONVERSION_FAILED, CRASH_MESSAGE)
