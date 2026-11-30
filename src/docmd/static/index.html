@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>docmd: documents to Markdown</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <div class="page">
+    <header class="bar">
+      <h1 class="brand">docmd</h1>
+      <div class="engine">
+        <label for="engine">Engine</label>
+        <select id="engine">
+          <option value="auto">Auto</option>
+        </select>
+      </div>
+    </header>
+
+    <main>
+      <noscript>
+        <p class="notice is-error">docmd needs JavaScript. Turn it on for this page, then reload.</p>
+      </noscript>
+
+      <p id="notice" class="notice is-error" hidden></p>
+
+      <div id="drop" class="drop" role="button" tabindex="0" aria-describedby="drop-hint">
+        <p class="drop-title">Drop documents here, or <span class="drop-link">choose files</span></p>
+        <p id="drop-hint" class="drop-hint">PDF, Word, PowerPoint, Excel, HTML, CSV</p>
+        <input id="file-input" class="visually-hidden" type="file" multiple tabindex="-1" aria-hidden="true">
+      </div>
+
+      <ul id="files" class="files" aria-label="Files" hidden></ul>
+
+      <div id="actions" class="actions" hidden>
+        <button id="download-all" class="button" type="button" disabled>Download all as .zip</button>
+        <button id="clear" class="button quiet" type="button">Clear list</button>
+      </div>
+
+      <section id="preview" class="preview" aria-labelledby="preview-name" hidden>
+        <div class="preview-head">
+          <h2 id="preview-name" class="preview-name"></h2>
+          <button id="copy" class="button quiet" type="button">Copy Markdown</button>
+        </div>
+        <pre id="preview-text" class="preview-text" tabindex="0"></pre>
+      </section>
+    </main>
+
+    <div id="announcer" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+  </div>
+</body>
+</html>

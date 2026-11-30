@@ -109,6 +109,8 @@ docmd/
 │   ├── errors.py                # Error codes → HTTP status, JSON shape
 │   ├── validation.py            # Size, allowlist, magic bytes, zip-bomb guard
 │   ├── uploads.py               # Streaming multipart receive with per-file size limit
+│   ├── assets.py                # Serves / and /static/* from package resources (allowlist)
+│   ├── security.py              # CSP and hardening headers middleware
 │   ├── auth.py                  # Optional HTTP Basic auth middleware
 │   ├── logs.py                  # JSON log formatter, request ids
 │   ├── runner.py                # Semaphore + subprocess spawn with timeout
@@ -269,7 +271,7 @@ All error responses share one shape:
 
 ### Endpoints
 
-**`GET /`** serves the UI.
+**`GET /`** serves the UI. Assets under `/static/` are read through `importlib.resources` from an allowlist built at startup, so only packaged files can be served and a path such as `/static/../x` matches nothing.
 
 **`GET /healthz`** returns `{"status": "ok"}`. No auth. Used by the container healthcheck.
 
@@ -294,6 +296,10 @@ The threat model is modest (trusted users, local machine), but the service parse
 ### 9.1 Network exposure
 
 Compose publishes the port on `127.0.0.1` only. Nothing is reachable from the LAN by default. The app makes no outbound calls at runtime; Docling models are baked into the "full" image at build time.
+
+Every response carries `Content-Security-Policy: default-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`. The policy makes the browser enforce "no requests except to this app": a stray CDN link or injected inline script is blocked, so UI code uses no inline scripts, handlers, or style attributes. The UI inserts filenames, server messages and converted Markdown only as plain text (`textContent`), never as HTML.
+
+**Known exception:** FastAPI's built-in `/docs` and `/redoc` pages load Swagger UI and ReDoc from a public CDN and use inline scripts, so they are exempt from the CSP and need internet access in the browser. They are API-user tooling and not part of the UI. `/openapi.json` works offline. Vendoring the assets, or disabling these pages, are options if offline docs matter.
 
 ### 9.2 Input validation
 

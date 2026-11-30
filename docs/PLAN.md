@@ -148,9 +148,14 @@ Verify (manual, in browser):
 - Tab through the whole page without a mouse.
 
 Acceptance:
-- [ ] No network requests other than to the app itself (check the browser dev tools Network tab).
-- [ ] All error codes produce the documented plain-language message.
-- [ ] Downloaded filenames match `naming.py` rules.
+- [x] No network requests other than to the app itself (check the browser dev tools Network tab).
+- [x] All error codes produce the documented plain-language message.
+- [x] Downloaded filenames match `naming.py` rules.
+
+Progress notes:
+- Automated checks in `tests/test_ui.py` cover serving and traversal, security headers (also on 401), auth over `/`, no external URLs or unsafe DOM APIs in any static file, every element id the script uses, a message for every `ErrorCode`, the §10.3 colour tokens, and the font and licence files.
+- Manual browser checks (Network tab, error messages, downloaded filenames, light/dark, keyboard tab-through, 360 px) were run by the project owner and passed. Some conversions produced weak Markdown; conversion quality is deferred to a later pass.
+- `/docs` and `/redoc` load Swagger UI from a CDN, so they are exempt from the CSP and need internet access (DESIGN §9.1). The Phase 2 "OpenAPI docs render" check only confirmed HTTP 200, not rendering offline.
 
 ---
 

@@ -1,0 +1,493 @@
+/*
+ * docmd UI. No framework, no build step, no network access except to this server.
+ *
+ * Rules this file follows:
+ *  - Filenames, server messages and converted Markdown are untrusted. They are only
+ *    ever inserted as plain text (textContent / setAttribute), never parsed as HTML.
+ *  - No inline handlers or style attributes: the Content-Security-Policy forbids them.
+ */
+"use strict";
+
+(() => {
+  // Plain-language messages (DESIGN §10.4), one per API error code, plus client-side
+  // failures. When the server sends its own message it is used instead, because it
+  // carries specifics such as the size limit or the number of seconds.
+  const ERROR_MESSAGES = {
+    unsupported_type: "This kind of file isn't supported.",
+    unsupported_for_engine:
+      "The selected engine can't read this kind of file. Choose Auto or another engine.",
+    engine_unavailable: "The selected engine isn't available. Choose Auto or another engine.",
+    too_large: "This file is too large.",
+    too_many_files: "That's too many files at once. Try fewer files.",
+    conversion_failed:
+      "This file couldn't be converted. It may be damaged or password-protected.",
+    busy: "The server is busy converting other files. Wait a moment, then try again.",
+    timeout:
+      "Conversion took too long. Try a smaller file, or switch the engine to Docling for complex PDFs.",
+    unauthorized: "Sign-in is needed. Reload the page and enter the username and password.",
+    bad_request: "The request couldn't be understood. Reload the page and try again.",
+    network: "Couldn't reach docmd. Check that it is still running, then try again.",
+    server: "Something went wrong on the server. Try again.",
+  };
+
+  const ENGINE_LABELS = { markitdown: "MarkItDown", pandoc: "Pandoc", docling: "Docling" };
+
+  // Friendly names for the "accepted types" hint, in display order.
+  const TYPE_GROUPS = [
+    ["PDF", [".pdf"]],
+    ["Word", [".docx"]],
+    ["PowerPoint", [".pptx"]],
+    ["Excel", [".xlsx"]],
+    ["HTML", [".html", ".htm"]],
+    ["CSV", [".csv"]],
+  ];
+
+  const $ = (id) => document.getElementById(id);
+  const els = {
+    drop: $("drop"),
+    hint: $("drop-hint"),
+    input: $("file-input"),
+    engine: $("engine"),
+    list: $("files"),
+    actions: $("actions"),
+    downloadAll: $("download-all"),
+    clear: $("clear"),
+    preview: $("preview"),
+    previewName: $("preview-name"),
+    previewText: $("preview-text"),
+    copy: $("copy"),
+    notice: $("notice"),
+    announcer: $("announcer"),
+  };
+
+  const state = {
+    items: [],
+    nextId: 1,
+    running: false,
+    selectedId: null,
+    controller: null,
+    copyTimer: null,
+  };
+
+  // --- helpers ---------------------------------------------------------------------
+
+  function announce(message) {
+    // Clearing first makes screen readers re-announce identical text.
+    els.announcer.textContent = "";
+    window.setTimeout(() => {
+      els.announcer.textContent = message;
+    }, 50);
+  }
+
+  function showNotice(message) {
+    els.notice.textContent = message;
+    els.notice.hidden = !message;
+    if (message) announce(message);
+  }
+
+  function seconds(ms) {
+    return (ms / 1000).toFixed(1);
+  }
+
+  function filenameFrom(response, fallback) {
+    const header = response.headers.get("Content-Disposition") || "";
+    const star = /filename\*=UTF-8''([^;]+)/i.exec(header);
+    if (star) {
+      try {
+        return decodeURIComponent(star[1]);
+      } catch (_) {
+        /* fall through to the plain filename */
+      }
+    }
+    const plain = /filename="([^"]+)"/i.exec(header);
+    return plain ? plain[1] : fallback;
+  }
+
+  function saveBlob(blob, name) {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = name;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+
+  async function readError(response) {
+    let code = "server";
+    let message = "";
+    try {
+      const body = await response.json();
+      if (body && body.error) {
+        code = body.error.code || code;
+        message = body.error.message || "";
+      }
+    } catch (_) {
+      /* not JSON: keep the generic server error */
+    }
+    return { code, message: message || ERROR_MESSAGES[code] || ERROR_MESSAGES.server };
+  }
+
+  // --- startup: settings from the server ----------------------------------------------
+
+  async function loadInfo() {
+    try {
+      const response = await fetch("/api/info");
+      if (!response.ok) throw new Error("info failed");
+      applyInfo(await response.json());
+    } catch (_) {
+      showNotice("Couldn't load settings from docmd. You can still try converting files.");
+    }
+  }
+
+  function applyInfo(info) {
+    const engines = info.engines || {};
+    const names = Object.keys(engines);
+
+    for (const name of names) {
+      const option = document.createElement("option");
+      option.value = name;
+      option.textContent = ENGINE_LABELS[name] || name;
+      els.engine.append(option);
+    }
+
+    const extensions = new Set(names.flatMap((name) => engines[name]));
+    els.input.accept = [...extensions].join(",");
+
+    const shown = new Set();
+    const labels = [];
+    for (const [label, exts] of TYPE_GROUPS) {
+      if (exts.some((ext) => extensions.has(ext))) {
+        labels.push(label);
+        exts.forEach((ext) => shown.add(ext));
+      }
+    }
+    const hasMore = [...extensions].some((ext) => !shown.has(ext));
+    const limit = info.limits && info.limits.max_upload_mb;
+    let text = labels.join(", ") + (hasMore ? " and more" : "");
+    if (limit) text += ` · up to ${limit} MB`;
+    els.hint.textContent = text;
+  }
+
+  // --- rows ---------------------------------------------------------------------------
+
+  function addItem(file) {
+    const item = {
+      id: state.nextId++,
+      file,
+      name: file.name,
+      status: "queued",
+      message: "",
+      markdown: "",
+      outName: "",
+      durationMs: 0,
+      warnings: 0,
+      nodes: {},
+    };
+    buildRow(item);
+    state.items.push(item);
+    return item;
+  }
+
+  function buildRow(item) {
+    const row = document.createElement("li");
+    row.className = "file";
+
+    const name = document.createElement("span");
+    name.className = "file-name";
+    name.textContent = item.name;
+
+    const status = document.createElement("p");
+    status.className = "file-status";
+
+    const actions = document.createElement("div");
+    actions.className = "file-actions";
+
+    const preview = document.createElement("button");
+    preview.type = "button";
+    preview.className = "button quiet";
+    preview.textContent = "Preview";
+    preview.setAttribute("aria-label", `Preview ${item.name}`);
+    preview.addEventListener("click", () => select(item.id));
+
+    const download = document.createElement("button");
+    download.type = "button";
+    download.className = "button quiet";
+    download.textContent = "Download";
+    download.setAttribute("aria-label", `Download ${item.name}`);
+    download.addEventListener("click", () => downloadItem(item));
+
+    actions.append(preview, download);
+    row.append(name, status, actions);
+    els.list.append(row);
+
+    item.nodes = { row, status, actions, preview, download, progress: null };
+    renderRow(item);
+  }
+
+  function renderRow(item) {
+    const { row, status, actions, preview, progress } = item.nodes;
+    row.classList.remove("is-done", "is-warn", "is-error");
+
+    const finished = item.status === "done";
+    actions.hidden = !finished;
+
+    if (item.status === "queued") {
+      status.textContent = "Waiting…";
+    } else if (item.status === "converting") {
+      status.textContent = "Converting…";
+    } else if (item.status === "error") {
+      row.classList.add("is-error");
+      status.textContent = item.message;
+    } else if (item.markdown.trim() === "") {
+      row.classList.add("is-warn");
+      status.textContent =
+        "No text found. If this is a scanned PDF, it needs the full version (OCR).";
+    } else {
+      row.classList.add("is-done");
+      const warning = item.warnings > 0 ? ", with a warning" : "";
+      status.textContent = `Converted in ${seconds(item.durationMs)} s${warning}`;
+    }
+
+    if (item.status === "converting" && !progress) {
+      item.nodes.progress = document.createElement("div");
+      item.nodes.progress.className = "progress";
+      item.nodes.progress.setAttribute("role", "presentation");
+      row.append(item.nodes.progress);
+    } else if (item.status !== "converting" && progress) {
+      progress.remove();
+      item.nodes.progress = null;
+    }
+
+    preview.setAttribute("aria-pressed", String(state.selectedId === item.id));
+  }
+
+  function renderChrome() {
+    const any = state.items.length > 0;
+    els.list.hidden = !any;
+    els.actions.hidden = !any;
+    els.downloadAll.disabled = !state.items.some((item) => item.status === "done");
+  }
+
+  // --- conversion queue --------------------------------------------------------------------
+
+  function addFiles(fileList) {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+    showNotice("");
+    files.forEach(addItem);
+    renderChrome();
+    processQueue();
+  }
+
+  async function processQueue() {
+    if (state.running) return;
+    state.running = true;
+    let converted = 0;
+    let failed = 0;
+    try {
+      let next;
+      while ((next = state.items.find((item) => item.status === "queued"))) {
+        const ok = await convert(next);
+        if (ok === null) return; // aborted by "Clear list"
+        if (ok) converted += 1;
+        else failed += 1;
+        renderChrome();
+      }
+    } finally {
+      state.running = false;
+    }
+    announce(summary(converted, failed));
+  }
+
+  function summary(converted, failed) {
+    const noun = (n) => `${n} ${n === 1 ? "file" : "files"}`;
+    if (failed === 0) return `${noun(converted)} converted.`;
+    if (converted === 0) return `${noun(failed)} could not be converted.`;
+    return `${noun(converted)} converted, ${failed} failed.`;
+  }
+
+  // Returns true on success, false on failure, null if cancelled.
+  async function convert(item) {
+    item.status = "converting";
+    renderRow(item);
+
+    const form = new FormData();
+    form.append("file", item.file, item.file.name);
+    form.append("engine", els.engine.value);
+
+    state.controller = new AbortController();
+    try {
+      const response = await fetch("/api/convert", {
+        method: "POST",
+        body: form,
+        signal: state.controller.signal,
+      });
+      if (!response.ok) {
+        const error = await readError(response);
+        return fail(item, error.message);
+      }
+      item.markdown = await response.text();
+      item.outName = filenameFrom(response, item.name.replace(/\.[^.]*$/, "") + ".md");
+      item.durationMs = Number(response.headers.get("X-Docmd-Duration-Ms")) || 0;
+      item.warnings = Number(response.headers.get("X-Docmd-Warnings")) || 0;
+      item.status = "done";
+      renderRow(item);
+      if (state.selectedId === null) select(item.id);
+      return true;
+    } catch (error) {
+      if (error && error.name === "AbortError") return null;
+      return fail(item, ERROR_MESSAGES.network);
+    } finally {
+      state.controller = null;
+    }
+  }
+
+  function fail(item, message) {
+    item.status = "error";
+    item.message = message;
+    renderRow(item);
+    announce(`${item.name} could not be converted. ${message}`);
+    return false;
+  }
+
+  // --- preview, copy, download ------------------------------------------------------------------
+
+  function select(id) {
+    const item = state.items.find((candidate) => candidate.id === id);
+    if (!item || item.status !== "done") return;
+    state.selectedId = id;
+    els.previewName.textContent = item.outName;
+    els.previewText.textContent = item.markdown;
+    els.preview.hidden = false;
+    resetCopyButton();
+    state.items.forEach(renderRow);
+  }
+
+  function resetCopyButton() {
+    window.clearTimeout(state.copyTimer);
+    els.copy.textContent = "Copy Markdown";
+  }
+
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) {
+      // The Clipboard API needs a secure context; plain-HTTP LAN use falls back here.
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.className = "offscreen";
+      document.body.append(area);
+      area.select();
+      let ok = false;
+      try {
+        ok = document.execCommand("copy");
+      } catch (_) {
+        ok = false;
+      }
+      area.remove();
+      return ok;
+    }
+  }
+
+  async function onCopy() {
+    const item = state.items.find((candidate) => candidate.id === state.selectedId);
+    if (!item) return;
+    if (await copyText(item.markdown)) {
+      els.copy.textContent = "Copied";
+      announce("Markdown copied to the clipboard.");
+      window.clearTimeout(state.copyTimer);
+      state.copyTimer = window.setTimeout(resetCopyButton, 2000);
+    } else {
+      showNotice("Couldn't copy automatically. Select the text in the preview and copy it.");
+    }
+  }
+
+  function downloadItem(item) {
+    saveBlob(new Blob([item.markdown], { type: "text/markdown;charset=utf-8" }), item.outName);
+  }
+
+  async function downloadAll() {
+    const files = state.items
+      .filter((item) => item.status === "done")
+      .map((item) => ({ name: item.outName, content: item.markdown }));
+    if (files.length === 0) return;
+
+    els.downloadAll.disabled = true;
+    try {
+      const response = await fetch("/api/bundle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ files }),
+      });
+      if (!response.ok) {
+        showNotice((await readError(response)).message);
+        return;
+      }
+      saveBlob(await response.blob(), filenameFrom(response, "docmd-markdown.zip"));
+      announce(`Downloaded ${files.length} ${files.length === 1 ? "file" : "files"} as a zip.`);
+    } catch (_) {
+      showNotice(ERROR_MESSAGES.network);
+    } finally {
+      renderChrome();
+    }
+  }
+
+  function clearList() {
+    if (state.controller) state.controller.abort();
+    state.items = [];
+    state.selectedId = null;
+    els.list.replaceChildren();
+    els.preview.hidden = true;
+    els.previewText.textContent = "";
+    resetCopyButton();
+    showNotice("");
+    renderChrome();
+    announce("List cleared.");
+    els.drop.focus();
+  }
+
+  // --- wiring ------------------------------------------------------------------------------------------
+
+  els.drop.addEventListener("click", () => els.input.click());
+  els.drop.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      els.input.click();
+    }
+  });
+  els.input.addEventListener("change", () => {
+    addFiles(els.input.files);
+    els.input.value = ""; // lets the same file be chosen again
+  });
+
+  els.drop.addEventListener("dragenter", (event) => {
+    event.preventDefault();
+    els.drop.classList.add("is-over");
+  });
+  els.drop.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    els.drop.classList.add("is-over");
+  });
+  els.drop.addEventListener("dragleave", (event) => {
+    if (!els.drop.contains(event.relatedTarget)) els.drop.classList.remove("is-over");
+  });
+  els.drop.addEventListener("drop", (event) => {
+    event.preventDefault();
+    els.drop.classList.remove("is-over");
+    addFiles(event.dataTransfer.files);
+  });
+  // A file dropped outside the zone must not make the browser navigate away from the page.
+  for (const type of ["dragover", "drop"]) {
+    window.addEventListener(type, (event) => event.preventDefault());
+  }
+
+  els.copy.addEventListener("click", onCopy);
+  els.downloadAll.addEventListener("click", downloadAll);
+  els.clear.addEventListener("click", clearList);
+
+  loadInfo();
+})();

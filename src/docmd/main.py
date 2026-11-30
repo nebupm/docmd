@@ -12,12 +12,14 @@ from fastapi.responses import JSONResponse
 
 from docmd import __version__
 from docmd.api import AppState, router
+from docmd.assets import build_router
 from docmd.auth import BasicAuthMiddleware
 from docmd.config import Settings
 from docmd.engines.registry import Registry
 from docmd.errors import DocmdError, ErrorCode, error_body
 from docmd.logs import configure_logging
 from docmd.runner import Runner
+from docmd.security import SecurityHeadersMiddleware
 
 
 def create_app(
@@ -37,12 +39,16 @@ def create_app(
         runner=runner or Runner(settings),
     )
     app.include_router(router)
+    app.include_router(build_router())
 
     if settings.auth_enabled:
         assert settings.auth_user and settings.auth_password
         app.add_middleware(
             BasicAuthMiddleware, user=settings.auth_user, password=settings.auth_password
         )
+
+    # Added last, so it is outermost and also covers 401 responses.
+    app.add_middleware(SecurityHeadersMiddleware)
 
     @app.exception_handler(DocmdError)
     async def _docmd_error(_: Request, exc: DocmdError) -> JSONResponse:
