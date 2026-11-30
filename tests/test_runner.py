@@ -217,3 +217,40 @@ def test_worker_skips_rlimit_off_linux(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(resource, "setrlimit", boom)
     worker._limit_memory(1)  # must be a no-op
+
+
+# --- timeout hint ---------------------------------------------------------------------------
+
+
+def timeout_message(command: list[str], tmp_path: Path, engine: str, **runner_kwargs) -> str:
+    runner = make_runner(command, **runner_kwargs)
+    with pytest.raises(DocmdError) as exc:
+        run(runner.convert(engine, tmp_path / "in", tmp_path / "out", timeout_s=1))
+    assert exc.value.code is ErrorCode.TIMEOUT
+    return exc.value.message
+
+
+def test_timeout_hint_omits_docling_when_it_is_not_installed(
+    fake_worker: Callable, tmp_path: Path
+) -> None:
+    message = timeout_message(fake_worker("slow"), tmp_path, "markitdown")
+    assert message == "Conversion stopped after 1 seconds. Try a smaller or simpler file."
+    assert "Docling" not in message
+
+
+def test_timeout_hint_suggests_docling_when_installed(
+    fake_worker: Callable, tmp_path: Path
+) -> None:
+    message = timeout_message(fake_worker("slow"), tmp_path, "markitdown", suggest_docling=True)
+    assert message == (
+        "Conversion stopped after 1 seconds. Try a smaller file, "
+        "or switch the engine to Docling for complex PDFs."
+    )
+
+
+def test_timeout_hint_never_suggests_the_engine_that_just_timed_out(
+    fake_worker: Callable, tmp_path: Path
+) -> None:
+    message = timeout_message(fake_worker("slow"), tmp_path, "docling", suggest_docling=True)
+    assert "Docling" not in message
+    assert message.endswith("Try a smaller or simpler file.")

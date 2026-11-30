@@ -23,7 +23,7 @@
       "This file couldn't be converted. It may be damaged or password-protected.",
     busy: "The server is busy converting other files. Wait a moment, then try again.",
     timeout:
-      "Conversion took too long. Try a smaller file, or switch the engine to Docling for complex PDFs.",
+      "Conversion took too long. Try a smaller or simpler file.",
     unauthorized: "Sign-in is needed. Reload the page and enter the username and password.",
     bad_request: "The request couldn't be understood. Reload the page and try again.",
     network: "Couldn't reach docmd. Check that it is still running, then try again.",

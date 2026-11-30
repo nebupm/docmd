@@ -118,7 +118,7 @@ Acceptance:
 - [x] A conversion exceeding the timeout is killed and returns 504; no orphan processes remain (`ps` check).
 - [x] An 80 MB upload is rejected with 413 before being fully written to disk.
 - [x] Batch with one corrupt file returns 200 with the failure recorded in `_report.json`.
-- [x] OpenAPI docs render at `/docs`.
+- [x] OpenAPI spec is served at `/openapi.json`. (`/docs` and `/redoc` are disabled; see the Phase 3 notes.)
 
 Notes:
 - Upload limits are enforced by a streaming parser (`uploads.py`), not `UploadFile`, which would spool the whole body to disk first. `tests/test_uploads.py` shows an 8 MB body cut off after about 17 of 128 chunks.
@@ -155,7 +155,7 @@ Acceptance:
 Progress notes:
 - Automated checks in `tests/test_ui.py` cover serving and traversal, security headers (also on 401), auth over `/`, no external URLs or unsafe DOM APIs in any static file, every element id the script uses, a message for every `ErrorCode`, the §10.3 colour tokens, and the font and licence files.
 - Manual browser checks (Network tab, error messages, downloaded filenames, light/dark, keyboard tab-through, 360 px) were run by the project owner and passed. Some conversions produced weak Markdown; conversion quality is deferred to a later pass.
-- `/docs` and `/redoc` load Swagger UI from a CDN, so they are exempt from the CSP and need internet access (DESIGN §9.1). The Phase 2 "OpenAPI docs render" check only confirmed HTTP 200, not rendering offline.
+- `/docs` and `/redoc` were disabled because they load Swagger UI from a CDN (offline guarantee). `/openapi.json` stays, and no route is exempt from the CSP.
 
 ---
 

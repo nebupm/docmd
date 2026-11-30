@@ -32,11 +32,14 @@ def create_app(
     settings = settings or Settings.from_env()
     configure_logging(settings.log_level)
 
-    app = FastAPI(title="docmd", version=__version__)
+    # /docs and /redoc load Swagger UI/ReDoc from a public CDN, which breaks the offline
+    # guarantee, so they are off. The machine-readable spec stays at /openapi.json.
+    app = FastAPI(title="docmd", version=__version__, docs_url=None, redoc_url=None)
+    registry = registry or Registry(settings.default_pdf_engine)
     app.state.docmd = AppState(
         settings=settings,
-        registry=registry or Registry(settings.default_pdf_engine),
-        runner=runner or Runner(settings),
+        registry=registry,
+        runner=runner or Runner(settings, suggest_docling="docling" in registry.available),
     )
     app.include_router(router)
     app.include_router(build_router())

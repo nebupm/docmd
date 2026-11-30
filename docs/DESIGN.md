@@ -68,7 +68,7 @@ Key properties:
 |---|---|---|
 | Language/runtime | Python 3.12 | MarkItDown and Docling are Python; 3.12 is well supported by both. |
 | Package/env manager | `uv` with a committed `uv.lock` | Fast, reproducible. The lockfile is universal (resolves for macOS, Linux arm64/amd64, and Windows from one file). |
-| Web framework | FastAPI + uvicorn | Async, multipart support via `python-multipart`, built-in OpenAPI docs for API users. |
+| Web framework | FastAPI + uvicorn | Async, multipart support via `python-multipart`, and a generated OpenAPI spec at `/openapi.json`. The interactive `/docs` and `/redoc` pages are disabled (they load from a CDN). |
 | Frontend | Static HTML + vanilla JS + CSS, no build step | Nothing to compile; works offline; trivial to serve from the package. |
 | Default engine | `markitdown` with selective extras (`pdf`, `docx`, `pptx`, `xlsx`) | Broad format coverage, modest footprint. Verify extra names against the current MarkItDown README before pinning. |
 | Optional engine | Pandoc (binary) | Higher-fidelity DOCX and adds ODT/EPUB/RTF input. |
@@ -299,7 +299,7 @@ Compose publishes the port on `127.0.0.1` only. Nothing is reachable from the LA
 
 Every response carries `Content-Security-Policy: default-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`. The policy makes the browser enforce "no requests except to this app": a stray CDN link or injected inline script is blocked, so UI code uses no inline scripts, handlers, or style attributes. The UI inserts filenames, server messages and converted Markdown only as plain text (`textContent`), never as HTML.
 
-**Known exception:** FastAPI's built-in `/docs` and `/redoc` pages load Swagger UI and ReDoc from a public CDN and use inline scripts, so they are exempt from the CSP and need internet access in the browser. They are API-user tooling and not part of the UI. `/openapi.json` works offline. Vendoring the assets, or disabling these pages, are options if offline docs matter.
+FastAPI's interactive `/docs` and `/redoc` pages are disabled: they load Swagger UI and ReDoc from a public CDN, which would break the offline guarantee and need a CSP exemption. The machine-readable spec stays at `/openapi.json` (behind auth when auth is enabled), so no route is exempt from the CSP.
 
 ### 9.2 Input validation
 
@@ -387,7 +387,7 @@ Sentence case, plain verbs, and actions that keep their name through the flow: "
 
 - "This file is larger than 50 MB."
 - ".doc isn't supported. Save it as .docx in Word, then try again."
-- "Conversion stopped after 120 seconds. Try a smaller file, or switch the engine to Docling for complex PDFs."
+- "Conversion stopped after 120 seconds. Try a smaller file, or switch the engine to Docling for complex PDFs." (The Docling suggestion appears only when Docling is installed and was not the engine that timed out; otherwise: "Try a smaller or simpler file.")
 - "This file doesn't look like a real PDF. It may be damaged or renamed."
 
 Empty state: the drop zone itself is the invitation; no extra illustration.

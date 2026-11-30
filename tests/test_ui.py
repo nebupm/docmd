@@ -90,10 +90,11 @@ def test_csp_forbids_inline_and_remote_sources(client: TestClient) -> None:
     assert not re.search(r"https?:|\*", csp)
 
 
-def test_docs_are_exempt_from_csp_but_keep_nosniff(client: TestClient) -> None:
-    h = client.get("/docs").headers
-    assert "content-security-policy" not in h
-    assert h["x-content-type-options"] == "nosniff"
+def test_no_route_is_exempt_from_the_csp(client: TestClient) -> None:
+    for path in ("/", "/openapi.json", "/api/info", "/healthz", "/docs", "/redoc", "/nope"):
+        r = client.get(path)
+        assert "default-src 'self'" in r.headers["content-security-policy"], path
+        assert r.headers["x-content-type-options"] == "nosniff", path
 
 
 def test_security_headers_also_on_401_and_auth_covers_the_ui() -> None:
@@ -214,3 +215,8 @@ def test_fonts_are_served(client: TestClient) -> None:
         assert r.headers["content-type"] == "font/woff2"
     for licence in (STATIC / "fonts").glob("OFL*.txt"):
         assert client.get(f"/static/fonts/{licence.name}").status_code == 200
+
+
+def test_fallback_timeout_message_does_not_promise_an_unavailable_engine() -> None:
+    match = re.search(r'^\s*timeout:\s*\n?\s*"([^"]+)"', JS, re.MULTILINE)
+    assert match and "Docling" not in match.group(1)

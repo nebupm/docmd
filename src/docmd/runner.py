@@ -43,8 +43,10 @@ class Runner:
         *,
         command: Sequence[str] | None = None,
         acquire_timeout_s: float = ACQUIRE_TIMEOUT_S,
+        suggest_docling: bool = False,
     ) -> None:
         self._settings = settings
+        self._suggest_docling = suggest_docling
         self._command = tuple(command) if command is not None else WORKER_COMMAND
         self._acquire_timeout_s = acquire_timeout_s
         self._slots = asyncio.Semaphore(settings.max_concurrent)
@@ -61,6 +63,15 @@ class Runner:
             return await self._run(engine, src, dst, timeout_s)
         finally:
             self._slots.release()
+
+    def _timeout_message(self, seconds: float, engine: str) -> str:
+        """Only suggest Docling when it exists and is not the engine that just timed out."""
+        message = f"Conversion stopped after {seconds} seconds."
+        if self._suggest_docling and engine != "docling":
+            return (
+                f"{message} Try a smaller file, or switch the engine to Docling for complex PDFs."
+            )
+        return f"{message} Try a smaller or simpler file."
 
     async def _run(self, engine: str, src: Path, dst: Path, timeout_s: float) -> ConversionOutcome:
         # Argument list, never a shell. On POSIX the worker gets its own session so
@@ -83,11 +94,7 @@ class Runner:
         except TimeoutError:
             await _kill(proc)
             seconds = int(timeout_s) if float(timeout_s).is_integer() else timeout_s
-            raise DocmdError(
-                ErrorCode.TIMEOUT,
-                f"Conversion stopped after {seconds} seconds. Try a smaller file, "
-                "or switch the engine to Docling for complex PDFs.",
-            ) from None
+            raise DocmdError(ErrorCode.TIMEOUT, self._timeout_message(seconds, engine)) from None
         finally:
             # Also covers cancellation (client disconnect): never leave a worker running.
             if proc.returncode is None:

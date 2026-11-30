@@ -62,8 +62,9 @@ def test_info(client: TestClient) -> None:
     }
 
 
-def test_openapi_docs_render(client: TestClient) -> None:
-    assert client.get("/docs").status_code == 200
+def test_openapi_spec_is_served_and_interactive_docs_are_off(client: TestClient) -> None:
+    for path in ("/docs", "/redoc"):  # these pages need a CDN, so they are disabled
+        assert client.get(path).status_code == 404
     paths = client.get("/openapi.json").json()["paths"]
     assert {"/api/convert", "/api/convert/batch", "/api/bundle", "/api/info", "/healthz"} <= set(
         paths
@@ -329,8 +330,8 @@ def test_auth_required_on_api_routes(secured: TestClient) -> None:
     assert r.headers["www-authenticate"].startswith("Basic")
 
 
-def test_auth_required_on_docs_and_convert(secured: TestClient, fixtures: Path) -> None:
-    assert secured.get("/docs").status_code == 401
+def test_auth_required_on_spec_and_convert(secured: TestClient, fixtures: Path) -> None:
+    assert_error(secured.get("/openapi.json"), 401, "unauthorized")
     r = secured.post("/api/convert", files={"file": upload(fixtures, "sample.csv")})
     assert_error(r, 401, "unauthorized")
 
@@ -449,3 +450,20 @@ def test_failed_conversions_are_logged_with_the_error_code(
         c.post("/api/convert", files={"file": upload(fixtures, "renamed.pdf")})
     (record,) = log_lines(capsys.readouterr().out)
     assert record["outcome"] == "unsupported_type"
+
+
+# --- timeout hint wiring and disabled docs pages -------------------------------------------------
+
+
+def test_runner_suggests_docling_only_when_the_registry_has_it() -> None:
+    from docmd.engines.registry import Registry
+
+    class WithDocling(Registry):
+        @property
+        def available(self) -> list[str]:
+            return [*super().available, "docling"]
+
+    lite = create_app(Settings())
+    full = create_app(Settings(), registry=WithDocling())
+    assert lite.state.docmd.runner._suggest_docling is False
+    assert full.state.docmd.runner._suggest_docling is True
