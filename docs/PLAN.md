@@ -115,10 +115,16 @@ curl -s -F file=@tests/fixtures/sample.docx localhost:8080/api/convert -o /tmp/o
 ```
 
 Acceptance:
-- [ ] A conversion exceeding the timeout is killed and returns 504; no orphan processes remain (`ps` check).
-- [ ] An 80 MB upload is rejected with 413 before being fully written to disk.
-- [ ] Batch with one corrupt file returns 200 with the failure recorded in `_report.json`.
-- [ ] OpenAPI docs render at `/docs`.
+- [x] A conversion exceeding the timeout is killed and returns 504; no orphan processes remain (`ps` check).
+- [x] An 80 MB upload is rejected with 413 before being fully written to disk.
+- [x] Batch with one corrupt file returns 200 with the failure recorded in `_report.json`.
+- [x] OpenAPI docs render at `/docs`.
+
+Notes:
+- Upload limits are enforced by a streaming parser (`uploads.py`), not `UploadFile`, which would spool the whole body to disk first. `tests/test_uploads.py` shows an 8 MB body cut off after about 17 of 128 chunks.
+- The worker runs in its own process group (POSIX) and the runner kills the whole group, so a Pandoc grandchild cannot outlive a timeout. Tests cover timeout and client-disconnect cancellation.
+- Not yet verified on Linux: `RLIMIT_AS` (default 2048 MB via `DOCMD_WORKER_MEM_MB`) can break libraries that reserve large virtual address ranges (onnxruntime via `magika`). Confirm in the Phase 4 container build and raise the default if needed.
+- Starlette's test client prints a deprecation warning suggesting `httpx2`. Harmless for now.
 
 ---
 

@@ -30,7 +30,7 @@ def convert(engine, src: Path, tmp_path: Path):
     return result, raw.decode("utf-8")
 
 
-# --- MarkItDown: content per format --------------------------------------------
+# --- MarkItDown: content per format -----------------------------------------------------------
 
 
 def test_docx(fixtures: Path, tmp_path: Path) -> None:
@@ -117,7 +117,7 @@ def test_failure_message_hides_internals(fixtures: Path, tmp_path: Path) -> None
     assert "Traceback" not in exc.value.message
 
 
-# --- Pandoc ---------------------------------------------------------------------
+# --- Pandoc -----------------------------------------------------------------------------------
 
 
 @needs_pandoc
@@ -155,7 +155,7 @@ def test_pandoc_failure_is_conversion_error(tmp_path: Path) -> None:
     assert str(tmp_path) not in exc.value.message
 
 
-# --- Shared helpers -----------------------------------------------------------------
+# --- Shared helpers ---------------------------------------------------------------------------
 
 
 def test_normalize_images() -> None:
@@ -172,7 +172,7 @@ def test_write_markdown_normalises_endings(tmp_path: Path) -> None:
     assert dst.read_bytes() == b"a\nb\nc\n"
 
 
-# --- Registry and routing -------------------------------------------------------------
+# --- Registry and routing ---------------------------------------------------------------------
 
 
 def test_registry_reports_engines() -> None:
@@ -242,7 +242,7 @@ def test_missing_pdf_engine_falls_back_to_markitdown() -> None:
     assert Registry(default_pdf_engine="docling").resolve(".pdf") == "markitdown"
 
 
-# --- Acceptance: every fixture converts or fails with a documented code -------------------
+# --- Acceptance: every fixture converts or fails with a documented code -----------------------
 
 DOCUMENTED = {c for c in ErrorCode}
 

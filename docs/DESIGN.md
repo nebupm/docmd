@@ -108,6 +108,9 @@ docmd/
 │   ├── config.py                # Settings from env with defaults
 │   ├── errors.py                # Error codes → HTTP status, JSON shape
 │   ├── validation.py            # Size, allowlist, magic bytes, zip-bomb guard
+│   ├── uploads.py               # Streaming multipart receive with per-file size limit
+│   ├── auth.py                  # Optional HTTP Basic auth middleware
+│   ├── logs.py                  # JSON log formatter, request ids
 │   ├── runner.py                # Semaphore + subprocess spawn with timeout
 │   ├── worker.py                # Subprocess entry point
 │   ├── naming.py                # Safe output filenames (cross-platform)
@@ -161,6 +164,7 @@ All configuration comes from environment variables with safe defaults. `config.p
 | `DOCMD_MAX_UNZIPPED_MB` | `500` | Total uncompressed size allowed for OOXML/EPUB containers. |
 | `DOCMD_TIMEOUT_S` | `120` (lite), `300` (full) | Per-conversion wall-clock limit. The code default is the lite value; the full image sets its own via `ENV`. |
 | `DOCMD_MAX_CONCURRENT` | `2` | Concurrent conversions (semaphore size). |
+| `DOCMD_WORKER_MEM_MB` | `2048` (lite), `6144` (full) | Address-space cap for each conversion subprocess. Linux only; the full image sets its own value via `ENV`. |
 | `DOCMD_DEFAULT_PDF_ENGINE` | `markitdown` (lite), `docling` (full) | Engine used for PDFs when the user selects "Auto". |
 | `DOCMD_AUTH_USER` / `DOCMD_AUTH_PASSWORD` | unset | If both set, HTTP Basic auth is required on all routes except `/healthz`. |
 | `DOCMD_LOG_LEVEL` | `INFO` | Logging level. |
@@ -219,12 +223,12 @@ If the user explicitly picks an engine that does not support the file's type, re
 
 ### 7.1 Request flow (single file)
 
-1. Stream the upload to a per-request temp dir (`tempfile.mkdtemp(prefix="docmd-")`), enforcing `DOCMD_MAX_UPLOAD_MB` while streaming, not after.
+1. Stream the upload to a per-request temp dir (`tempfile.mkdtemp(prefix="docmd-")`), enforcing `DOCMD_MAX_UPLOAD_MB` while streaming, not after. The multipart body is parsed directly (`uploads.py`) because FastAPI's `UploadFile` writes the whole body to disk before any check runs. In batch requests an oversized file is recorded as `too_large` in the report and its bytes are discarded; the remaining files are still processed.
 2. Validate (section 9.2).
 3. Resolve the engine (6.3).
 4. Acquire the semaphore. If the wait exceeds 30 s, return `busy` (503).
 5. Spawn `python -m docmd.worker --engine E --input SRC --output DST` with `asyncio.create_subprocess_exec`. Wait with `asyncio.wait_for(..., DOCMD_TIMEOUT_S)`.
-6. On timeout, kill the process (and wait for it to exit) and return `timeout` (504).
+6. On timeout, kill the worker's whole process group (so a Pandoc child dies with it; plain `kill` on Windows) and wait for it to exit, then return `timeout` (504). The same kill runs if the client disconnects mid-conversion.
 7. On non-zero exit, read the worker's structured stderr (one JSON line) and map it to `conversion_failed` (422).
 8. On success, return the Markdown with headers (section 8). Always remove the temp dir in a `finally` block or background task.
 
@@ -261,6 +265,7 @@ All error responses share one shape:
 | `busy` | 503 | Could not acquire a slot within 30 s. |
 | `timeout` | 504 | Conversion exceeded `DOCMD_TIMEOUT_S`. |
 | `unauthorized` | 401 | Basic auth enabled and credentials missing/wrong. |
+| `bad_request` | 400 | Malformed request: missing file field, invalid multipart or JSON, wrong content type. |
 
 ### Endpoints
 

@@ -1,0 +1,57 @@
+"""FastAPI application factory.
+
+Run natively with:
+``uv run uvicorn docmd.main:create_app --factory --port 8080``
+"""
+
+from __future__ import annotations
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+
+from docmd import __version__
+from docmd.api import AppState, router
+from docmd.auth import BasicAuthMiddleware
+from docmd.config import Settings
+from docmd.engines.registry import Registry
+from docmd.errors import DocmdError, ErrorCode, error_body
+from docmd.logs import configure_logging
+from docmd.runner import Runner
+
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    runner: Runner | None = None,
+    registry: Registry | None = None,
+) -> FastAPI:
+    """Build the app. ``runner`` and ``registry`` can be injected for tests."""
+    settings = settings or Settings.from_env()
+    configure_logging(settings.log_level)
+
+    app = FastAPI(title="docmd", version=__version__)
+    app.state.docmd = AppState(
+        settings=settings,
+        registry=registry or Registry(settings.default_pdf_engine),
+        runner=runner or Runner(settings),
+    )
+    app.include_router(router)
+
+    if settings.auth_enabled:
+        assert settings.auth_user and settings.auth_password
+        app.add_middleware(
+            BasicAuthMiddleware, user=settings.auth_user, password=settings.auth_password
+        )
+
+    @app.exception_handler(DocmdError)
+    async def _docmd_error(_: Request, exc: DocmdError) -> JSONResponse:
+        headers = {"Retry-After": "10"} if exc.code is ErrorCode.BUSY else None
+        return JSONResponse(exc.to_dict(), status_code=exc.status_code, headers=headers)
+
+    @app.exception_handler(RequestValidationError)
+    async def _invalid_request(_: Request, __: RequestValidationError) -> JSONResponse:
+        body = error_body(ErrorCode.BAD_REQUEST, "The request wasn't in the expected format.")
+        return JSONResponse(body, status_code=400)
+
+    return app

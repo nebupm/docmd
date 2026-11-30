@@ -29,7 +29,7 @@ def code_of(exc: pytest.ExceptionInfo[DocmdError]) -> ErrorCode:
     return exc.value.code
 
 
-# --- extension -------------------------------------------------------------
+# --- extension --------------------------------------------------------------------------------
 
 
 def test_normalize_extension() -> None:
@@ -62,7 +62,7 @@ def test_unknown_and_missing_extensions_rejected() -> None:
         assert code_of(exc) is ErrorCode.UNSUPPORTED_TYPE
 
 
-# --- magic bytes -----------------------------------------------------------
+# --- magic bytes ------------------------------------------------------------------------------
 
 
 def test_real_pdf_header_passes(tmp_path: Path) -> None:
@@ -109,7 +109,7 @@ def test_rtf_requires_rtf_header(tmp_path: Path) -> None:
         validate_content(bad, ".rtf", max_unzipped_bytes=LIMIT)
 
 
-# --- zip containers ---------------------------------------------------------
+# --- zip containers ---------------------------------------------------------------------------
 
 
 def test_valid_ooxml_passes(fixtures: Path) -> None:

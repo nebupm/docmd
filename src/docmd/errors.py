@@ -16,6 +16,7 @@ class ErrorCode(StrEnum):
     BUSY = "busy"
     TIMEOUT = "timeout"
     UNAUTHORIZED = "unauthorized"
+    BAD_REQUEST = "bad_request"
 
 
 HTTP_STATUS: dict[ErrorCode, int] = {
@@ -28,6 +29,7 @@ HTTP_STATUS: dict[ErrorCode, int] = {
     ErrorCode.BUSY: 503,
     ErrorCode.TIMEOUT: 504,
     ErrorCode.UNAUTHORIZED: 401,
+    ErrorCode.BAD_REQUEST: 400,
 }
 
 

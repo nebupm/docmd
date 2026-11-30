@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import sys
+import textwrap
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -10,3 +13,60 @@ FIXTURES = Path(__file__).parent / "fixtures"
 @pytest.fixture
 def fixtures() -> Path:
     return FIXTURES
+
+
+# --- fake workers -----------------------------------------------------------------------------
+# Small scripts that stand in for `python -m docmd.worker`, so runner and API tests can
+# exercise timeouts, crashes and concurrency without a real conversion.
+
+_HEADER = """
+import json, os, subprocess, sys, time
+args = dict(zip(sys.argv[1::2], sys.argv[2::2]))
+out = args["--output"]
+def ok():
+    with open(out, "w") as f:
+        f.write("# fake\\n")
+    summary = {"engine": args["--engine"], "title": "fake", "warnings": [], "duration_ms": 1}
+    print(json.dumps(summary))
+"""
+
+FAKE_WORKERS = {
+    "ok": "ok()",
+    "slow": "time.sleep(60)",
+    "orphan": """
+p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+with open(out, "w") as f:
+    f.write(str(p.pid))
+time.sleep(60)
+""",
+    "structured_error": """
+sys.stderr.write(json.dumps({"error": "Nope, that failed.", "code": "conversion_failed"}) + "\\n")
+sys.exit(1)
+""",
+    "crash": """
+sys.stderr.write("Traceback (most recent call last): /secret/path leaked\\n")
+os._exit(3)
+""",
+    "tracked": """
+log = os.environ["DOCMD_TEST_LOG"]
+def mark(word):
+    with open(log, "a") as f:
+        f.write(word + "\\n")
+mark("start")
+time.sleep(0.4)
+mark("end")
+ok()
+""",
+}
+
+
+@pytest.fixture
+def fake_worker(tmp_path: Path) -> Callable[[str], list[str]]:
+    """Return a factory: fake_worker("slow") -> argv prefix for ``Runner(command=...)``."""
+
+    def make(kind: str) -> list[str]:
+        script = tmp_path / f"fake_{kind}.py"
+        script.write_text(_HEADER + textwrap.dedent(FAKE_WORKERS[kind]), encoding="utf-8")
+        return [sys.executable, str(script)]
+
+    return make

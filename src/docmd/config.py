@@ -26,6 +26,7 @@ class Settings:
     max_unzipped_mb: int = 500
     timeout_s: int = 120
     max_concurrent: int = 2
+    worker_mem_mb: int = 2048
     default_pdf_engine: str = "markitdown"
     auth_user: str | None = None
     auth_password: str | None = None
@@ -61,6 +62,7 @@ class Settings:
             max_unzipped_mb=_int(e, "DOCMD_MAX_UNZIPPED_MB", d.max_unzipped_mb),
             timeout_s=_int(e, "DOCMD_TIMEOUT_S", d.timeout_s),
             max_concurrent=_int(e, "DOCMD_MAX_CONCURRENT", d.max_concurrent),
+            worker_mem_mb=_int(e, "DOCMD_WORKER_MEM_MB", d.worker_mem_mb),
             default_pdf_engine=(
                 _text(e, "DOCMD_DEFAULT_PDF_ENGINE") or d.default_pdf_engine
             ).lower(),
