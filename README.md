@@ -31,6 +31,27 @@ The first start takes a minute or two while the image loads.
 | Large documents fail on Windows | Docker Desktop on Windows is limited by WSL 2 memory. Create or edit `%UserProfile%\.wslconfig` with `[wsl2]` and `memory=6GB`, then run `wsl --shutdown` and restart Docker Desktop. The default is enough for the standard ("lite") image. |
 | A conversion fails | Open a terminal in the docmd folder and run `docker compose logs`. |
 
+### The full version (scanned documents and complex PDFs)
+
+The standard ("lite") version reads text-based documents. The **full** version adds
+[Docling](https://github.com/docling-project/docling): it reads scanned PDFs and images
+(PNG, JPEG, TIFF) with OCR, keeps table structure and reading order in complex PDFs, and
+uses it automatically for PDFs. It is several times larger and slower: expect seconds
+per page rather than a fraction of a second, and it needs about 6 GB of memory.
+
+To use it, set these two lines in `.env`, then start docmd again (it will build the full
+image the first time, which takes a while and needs internet access once):
+
+```
+DOCMD_VARIANT=full
+DOCMD_MEM_LIMIT=6g
+```
+
+On Windows, Docker Desktop must be allowed that much memory (see the WSL 2 note above).
+OCR works for English text; other languages are not set up. The models are baked into the
+image and nothing is downloaded when documents are converted. Their licences are in
+`licenses/THIRD-PARTY-MODELS.md`.
+
 ### Sharing with other computers
 
 By default docmd answers only on the computer it runs on. To share it on a trusted office
@@ -64,6 +85,17 @@ uv run ruff check . && uv run ruff format .                 # lint and format
 uv run uvicorn docmd.main:create_app --factory --port 8080  # run without a container
 uv run python tests/make_fixtures.py                        # regenerate the test fixtures
 ```
+
+The Docling engine is optional. To run its real-engine tests (they skip otherwise):
+
+```bash
+uv sync --extra docling                                          # installs Docling and PyTorch
+uv run docling-tools models download layout tableformer rapidocr # about 400 MB, once
+uv run pytest -q
+```
+
+Without the models, Docling reports itself unavailable and never downloads anything on its
+own.
 
 Release bundles (for someone without a build environment):
 

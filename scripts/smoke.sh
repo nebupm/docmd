@@ -7,6 +7,9 @@
 #
 # Valid fixtures must return 200 with non-empty Markdown. The deliberately bad
 # ones (corrupt, renamed, legacy) must be rejected with 415 unsupported_type.
+# The expected result for the scanned fixtures depends on the image variant, which
+# is read from /api/info: "lite" has no OCR (empty result with a warning; images are
+# rejected with engine_unavailable), "full" reads the text.
 # Works with the stock macOS bash 3.2.
 set -u
 cd "$(dirname "$0")/.." || exit 1
@@ -30,14 +33,35 @@ PASSED=0
 pass() { printf '  PASS  %s\n' "$1"; PASSED=$((PASSED + 1)); }
 fail() { printf '  FAIL  %s\n' "$1"; FAILED=$((FAILED + 1)); }
 
+VARIANT=lite
 expected_status() {
   case "$1" in
     corrupt.docx | renamed.pdf | legacy.doc) echo 415 ;;
+    scanned.png) if [[ "$VARIANT" == full ]]; then echo 200; else echo 400; fi ;;
     *) echo 200 ;;
   esac
 }
 may_be_empty() {
-  case "$1" in empty.*) return 0 ;; *) return 1 ;; esac
+  case "$1" in
+    empty.*) return 0 ;;
+    scanned.pdf) [[ "$VARIANT" != full ]] ;;
+    *) return 1 ;;
+  esac
+}
+# Content checks beyond the status code. Return 0 when satisfied.
+extra_check() {
+  case "$1" in
+    scanned.pdf)
+      if [[ "$VARIANT" == full ]]; then
+        grep -qi 'invoice' "$TMP/out"
+      else
+        [[ ! -s "$TMP/out" ]] && grep -qi '^x-docmd-warnings: 1' "$TMP/headers"
+      fi
+      ;;
+    scanned.png) [[ "$VARIANT" != full ]] || grep -qi 'invoice' "$TMP/out" ;;
+    twocolumn.pdf) grep -q 'Left column' "$TMP/out" ;;
+    *) return 0 ;;
+  esac
 }
 
 printf 'Waiting for %s/healthz ' "$BASE"
@@ -55,10 +79,20 @@ if ! curl -sf -o /dev/null "$BASE/healthz"; then
 fi
 
 printf '\nInfo\n'
-if curl_auth "$BASE/api/info" | grep -q '"markitdown"'; then
+INFO="$(curl_auth "$BASE/api/info")"
+if printf '%s' "$INFO" | grep -q '"markitdown"'; then
   pass "/api/info lists the markitdown engine"
 else
   fail "/api/info"
+fi
+if printf '%s' "$INFO" | grep -q '"variant":"full"'; then VARIANT=full; fi
+printf '  image variant: %s\n' "$VARIANT"
+if [[ "$VARIANT" == full ]]; then
+  if printf '%s' "$INFO" | grep -q '"docling"'; then
+    pass "full image lists the docling engine"
+  else
+    fail "full image does not list the docling engine"
+  fi
 fi
 
 printf '\nConverting fixtures\n'
@@ -66,13 +100,17 @@ for path in tests/fixtures/*; do
   [[ -f "$path" ]] || continue
   name="$(basename "$path")"
   want="$(expected_status "$name")"
-  got="$(curl_auth -o "$TMP/out" -w '%{http_code}' -F "file=@${path}" "$BASE/api/convert")"
+  got="$(curl_auth -o "$TMP/out" -D "$TMP/headers" -w '%{http_code}' -F "file=@${path}" "$BASE/api/convert")"
   if [[ "$got" != "$want" ]]; then
     fail "$name: expected HTTP $want, got $got"
   elif [[ "$want" == 415 ]] && ! grep -q '"unsupported_type"' "$TMP/out"; then
     fail "$name: 415 without the unsupported_type error code"
+  elif [[ "$want" == 400 ]] && ! grep -q '"engine_unavailable"' "$TMP/out"; then
+    fail "$name: 400 without the engine_unavailable error code"
   elif [[ "$want" == 200 ]] && ! may_be_empty "$name" && [[ ! -s "$TMP/out" ]]; then
     fail "$name: 200 but the Markdown is empty"
+  elif ! extra_check "$name"; then
+    fail "$name: HTTP $got but the content is not what the $VARIANT image should produce"
   else
     pass "$name -> HTTP $got, $(wc -c <"$TMP/out" | tr -d ' ') bytes"
   fi

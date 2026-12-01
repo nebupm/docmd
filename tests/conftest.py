@@ -10,6 +10,20 @@ import pytest
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
+@pytest.fixture(autouse=True)
+def _docling_unavailable_by_default(request: pytest.FixtureRequest, monkeypatch) -> None:
+    """Tests describe the "lite" install unless they ask for the real Docling engine.
+
+    Without this, results would depend on whether the machine running the tests happens
+    to have Docling and its models. Tests marked ``real_docling`` opt out.
+    """
+    if request.node.get_closest_marker("real_docling"):
+        return
+    from docmd.engines.docling_engine import DoclingEngine
+
+    monkeypatch.setattr(DoclingEngine, "is_available", lambda self: False)
+
+
 @pytest.fixture
 def fixtures() -> Path:
     return FIXTURES

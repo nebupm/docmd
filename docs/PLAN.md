@@ -282,10 +282,19 @@ docker image ls docmd
 Then repeat the amd64 build from Phase 5 for the full target, confirming no CUDA libraries are present (`pip list` inside the image shows no `nvidia-*` packages).
 
 Acceptance:
-- [ ] Scanned PDF produces readable text in the full image and a clear "no text found" warning in the lite image.
-- [ ] No outbound network traffic at runtime (test by running the container with networking restricted, or by watching the runtime's network stats).
-- [ ] amd64 full image contains no CUDA wheels.
-- [ ] Image sizes and latencies recorded.
+- [x] Scanned PDF produces readable text in the full image and a clear "no text found" warning in the lite image.
+- [x] No outbound network traffic at runtime (test by running the container with networking restricted, or by watching the runtime's network stats).
+- [x] amd64 full image contains no CUDA wheels.
+- [x] Image sizes and latencies recorded.
+
+Results (linux/arm64 on the M4, Docker Desktop, 8 CPUs; amd64 under emulation):
+- **Image:** `docmd:full` is 3.58 GB on disk (arm64; 3.87 GB for amd64) against 909 MB for lite: the PyTorch CPU build and Docling's dependencies add about 2.3 GB, plus 398 MB of models. Builds take about 2 to 3 minutes. `torch` is `2.15.0+cpu` on both architectures, `torch.cuda.is_available()` is false, and neither image contains any `nvidia-*`, `triton` or `cuda-*` package. The amd64 image has an x86-64 Pandoc binary.
+- **Models:** only layout, TableFormer ("accurate") and OCR are shipped, pruned from 730 MB to 398 MB after checking that all conversions and the 27 real-engine tests still pass. Licences (Apache-2.0, CDLA-Permissive-2.0, Apache-2.0) are recorded in `licenses/THIRD-PARTY-MODELS.md`, with the Apache text, and copied into the image at `/licenses`.
+- **Smoke:** `smoke.sh` passes 24 of 24 on the full image (scanned PDF and PNG read by OCR, two-column order correct, table cells kept), 24 of 24 on the amd64 full image under emulation on the M4 (about 67 s for the whole run), and 23 of 23 on lite (scanned PDF gives an empty result with the warning, PNG is rejected as needing Docling). The smoke scripts read the variant from `/api/info`.
+- **Hardening and privacy:** the full image runs with the read-only root, dropped capabilities and no-new-privileges unchanged, and all PDF, image, DOCX, PPTX and HTML fixtures convert with `--network none`. After two Docling timeouts there were no leftover worker processes and no zombies.
+- **Latency and memory:** about 4.5 to 5.7 s for one page (mostly model loading), about 1.4 s per further page (20 pages: 33 s, all 20 tables found, against 1.3 s and none for MarkItDown). Peak memory was 1.4 GB (one page), 2.5 GB (20 pages) and 4.5 GB (two 20-page PDFs at once), inside the 6 GB limit; a third simultaneous request got a clean 503.
+- **Findings along the way:** (1) `tool.uv.sources` ignores transitive dependencies, so `torch` and `torchvision` are listed in the `docling` extra for the CPU-index rule to apply; (2) the earlier assumption that arm64 PyTorch wheels are CPU-only was wrong, and the CPU index is needed on both Linux architectures; (3) the title of `sample.pdf` is tagged as a heading on macOS but not on Linux, so tests assert content only; (4) the optional worker memory cap breaks Docling at 2048 MB (it works at 4096 MB or with no cap), so the stale `DOCMD_WORKER_MEM_MB=2048` line in `.env.example` must be commented out: `make-release.sh` now does this in bundles, but the repository file still needs the fix; (5) an out-of-memory error is now reported as a memory problem, not as a damaged file.
+- **Open:** OCR covers English (plus Chinese) only; other languages are not configured. Docling's layout and table models differ slightly between platforms, so exact Markdown is not stable across them. The persistent-worker follow-up (DESIGN section 13) is not needed at these latencies for two or three users.
 
 ---
 

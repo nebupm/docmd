@@ -44,6 +44,8 @@ class MarkItDownEngine:
             # Plugins off; no LLM client, Azure endpoint or other network features.
             converter = MarkItDown(enable_plugins=False)
             result = converter.convert_local(src, file_extension=src.suffix.lower())
+        except MemoryError:
+            raise  # the worker reports this as a memory problem, not a damaged file
         except Exception as exc:
             # Raw exception text can contain server paths or document content,
             # so only the type name is logged and the user sees a fixed message.

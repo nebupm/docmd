@@ -9,6 +9,10 @@ from typing import Protocol
 
 from docmd.errors import DocmdError, ErrorCode
 
+NO_TEXT_AFTER_OCR_WARNING = (
+    "No text was found in this document, even after OCR. "
+    "The page may be blank, or the scan too faint to read."
+)
 NO_TEXT_WARNING = (
     "No text was found in this document. If it is a scanned PDF, it needs OCR, "
     "which is only available in the full version."
@@ -45,9 +49,12 @@ class Engine(Protocol):
 
 
 # Markdown ![alt](target) (target may contain one level of balanced parentheses),
-# or a raw HTML <img ...> tag, which pandoc emits for images with explicit sizes.
+# a raw HTML <img ...> tag (pandoc emits these for images with explicit sizes), or
+# the "<!-- image -->" comment Docling leaves where it found a picture.
 _IMAGE = re.compile(
-    r"!\[(?P<md_alt>[^\]]*)\]\((?:[^()]|\([^()]*\))*\)|(?P<html><img\b[^>]*>)",
+    r"!\[(?P<md_alt>[^\]]*)\]\((?:[^()]|\([^()]*\))*\)"
+    r"|(?P<html><img\b[^>]*>)"
+    r"|(?P<comment><!--\s*image\s*-->)",
     re.IGNORECASE,
 )
 _HTML_ALT = re.compile(r"""\balt\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.IGNORECASE)
@@ -66,7 +73,9 @@ def normalize_images(text: str) -> str:
     def repl(match: re.Match[str]) -> str:
         nonlocal count
         count += 1
-        if match.group("html"):
+        if match.group("comment"):
+            alt = ""
+        elif match.group("html"):
             found = _HTML_ALT.search(match.group("html"))
             alt = (found.group(1) or found.group(2) or "") if found else ""
         else:

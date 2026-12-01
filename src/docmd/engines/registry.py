@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from docmd.engines.base import Engine
+from docmd.engines.docling_engine import DoclingEngine
 from docmd.engines.markitdown_engine import MarkItDownEngine
 from docmd.engines.pandoc_engine import PandocEngine
 from docmd.errors import DocmdError, ErrorCode
@@ -19,13 +20,15 @@ _AUTO_ENGINE = {
         "markitdown",
     ),
     **dict.fromkeys((".odt", ".epub", ".rtf"), "pandoc"),
+    # Images are only readable with OCR, which only Docling provides.
+    **dict.fromkeys((".png", ".jpg", ".jpeg", ".tif", ".tiff"), "docling"),
 }
 _ENGINE_LABELS = {"pandoc": "Pandoc", "docling": "Docling", "markitdown": "MarkItDown"}
 
 
 class Registry:
     def __init__(self, default_pdf_engine: str = "markitdown") -> None:
-        candidates: list[Engine] = [MarkItDownEngine(), PandocEngine()]
+        candidates: list[Engine] = [MarkItDownEngine(), PandocEngine(), DoclingEngine()]
         self._all = {e.name: e for e in candidates}
         self._available = {name: e for name, e in self._all.items() if e.is_available()}
         self._default_pdf_engine = default_pdf_engine

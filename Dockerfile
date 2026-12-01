@@ -1,9 +1,11 @@
 # syntax=docker/dockerfile:1
 #
-# docmd image. Targets: lite (this file), full (added in Phase 6).
+# docmd image. Targets: lite (default) and full (adds Docling: better PDF layout and
+# tables, plus OCR; much larger).
 #
 #   docker compose build                     # native architecture
 #   docker buildx build --platform linux/amd64 --target lite -t docmd:lite-amd64 --load .
+#   DOCMD_VARIANT=full DOCMD_MEM_LIMIT=6g docker compose build
 #
 # Everything downloaded here is pinned, and architecture-specific artifacts are
 # selected with TARGETARCH (set automatically by BuildKit: amd64 | arm64).
@@ -69,12 +71,45 @@ with tarfile.open(fileobj=io.BytesIO(data)) as tar:
 PY
 
 # ---------------------------------------------------------------------------
-FROM base AS lite
+# Full image only: the lite dependencies plus Docling. PyTorch comes from the CPU-only
+# index (pyproject.toml), so no CUDA libraries are installed on either architecture.
+FROM base AS deps-full
+COPY --from=uv /uv /usr/local/bin/uv
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
+    UV_PYTHON=/usr/local/bin/python \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_LINK_MODE=copy \
+    UV_COMPILE_BYTECODE=1
+WORKDIR /app
+COPY pyproject.toml uv.lock ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --extra docling --no-install-project
+COPY src ./src
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --extra docling --no-editable
+
+# ---------------------------------------------------------------------------
+# Full image only: models are fetched once, here, so nothing downloads at runtime.
+# Only the layout, table and OCR models are needed; the rest of what the downloader
+# fetches is removed (an ONNX copy of the layout model, the "fast" table model, PyTorch
+# copies of the OCR models, and Hugging Face cache metadata). See licenses/.
+FROM deps-full AS models
+ENV HOME=/tmp
+RUN /opt/venv/bin/docling-tools models download layout tableformer rapidocr \
+        --output-dir /opt/models \
+ && find /opt/models -name .cache -type d -prune -exec rm -rf {} + \
+ && find /opt/models -type f \( -name '*.pth' -o -name '*.png' -o -name 'README.md' \
+        -o -name '.git*' \) -delete \
+ && rm -rf /opt/models/docling-project--docling-layout-heron-onnx \
+           /opt/models/docling-project--docling-models/model_artifacts/tableformer/fast
+
+# ---------------------------------------------------------------------------
+# Everything the two variants share: the non-root user, Pandoc, environment, healthcheck.
+FROM base AS runtime
 RUN groupadd --system --gid 10001 docmd \
  && useradd --system --uid 10001 --gid 10001 --no-create-home \
             --home-dir /nonexistent --shell /usr/sbin/nologin docmd
 
-COPY --from=deps-lite /opt/venv /opt/venv
 COPY --from=pandoc /out/pandoc /usr/local/bin/pandoc
 
 # The root filesystem is read-only at runtime (compose.yaml), so everything that
@@ -95,3 +130,25 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=4)"]
 
 CMD ["uvicorn", "docmd.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8080"]
+
+# ---------------------------------------------------------------------------
+FROM runtime AS lite
+COPY --from=deps-lite /opt/venv /opt/venv
+
+# ---------------------------------------------------------------------------
+FROM runtime AS full
+COPY --from=deps-full /opt/venv /opt/venv
+COPY --from=models /opt/models /opt/models
+COPY licenses /licenses
+
+# Docling reads its models from DOCLING_ARTIFACTS_PATH. The offline flags make a missing
+# model fail loudly instead of reaching for the network. Library caches go to /tmp
+# because the root filesystem is read-only. The full image converts PDFs with Docling by
+# default and allows longer, since each conversion loads the models.
+ENV DOCLING_ARTIFACTS_PATH=/opt/models \
+    HF_HUB_OFFLINE=1 \
+    TRANSFORMERS_OFFLINE=1 \
+    HF_HOME=/tmp/huggingface \
+    MPLCONFIGDIR=/tmp/matplotlib \
+    DOCMD_DEFAULT_PDF_ENGINE=docling \
+    DOCMD_TIMEOUT_S=300

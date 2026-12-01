@@ -11,6 +11,7 @@ import pytest
 
 from docmd import worker
 from docmd.config import Settings
+from docmd.engines.docling_engine import DoclingEngine
 from docmd.errors import DocmdError, ErrorCode
 from docmd.runner import CRASH_MESSAGE, OUT_OF_MEMORY_MESSAGE, Runner
 
@@ -34,8 +35,9 @@ def test_real_worker_converts_a_file(fixtures: Path, tmp_path: Path) -> None:
     assert outcome.duration_ms > 0
 
 
+@pytest.mark.skipif(DoclingEngine().is_available(), reason="Docling and its models are installed")
 def test_structured_worker_error_keeps_its_code_and_message(fixtures: Path, tmp_path: Path) -> None:
-    # "docling" isn't installed, so the real worker reports engine_unavailable on stderr.
+    # Docling isn't usable here, so the real worker reports engine_unavailable on stderr.
     with pytest.raises(DocmdError) as exc:
         run(make_runner().convert("docling", fixtures / "sample.pdf", tmp_path / "o.md"))
     assert exc.value.code is ErrorCode.ENGINE_UNAVAILABLE

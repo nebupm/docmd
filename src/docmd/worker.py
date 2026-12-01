@@ -54,13 +54,17 @@ def _limit_memory(megabytes: int) -> None:
 
 
 def _load_engine(name: str):
+    unavailable = DocmdError(
+        ErrorCode.ENGINE_UNAVAILABLE, f"The {name} engine isn't available in this install."
+    )
     try:
         module_name, class_name = _ENGINES[name]
-        return getattr(importlib.import_module(module_name), class_name)()
+        engine = getattr(importlib.import_module(module_name), class_name)()
     except (KeyError, ImportError, AttributeError):
-        raise DocmdError(
-            ErrorCode.ENGINE_UNAVAILABLE, f"The {name} engine isn't available in this install."
-        ) from None
+        raise unavailable from None
+    if not engine.is_available():  # e.g. Docling installed, but its models are not
+        raise unavailable
+    return engine
 
 
 def _fail(code: ErrorCode, message: str) -> int:

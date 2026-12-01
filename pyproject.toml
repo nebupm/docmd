@@ -10,6 +10,13 @@ dependencies = [
     "uvicorn[standard]>=0.55.0",
 ]
 
+[project.optional-dependencies]
+# The "full" image: better layout and table handling for PDFs, plus OCR (DESIGN 6.2).
+# Heavy (PyTorch). Install with `uv sync --extra docling`.
+# torch and torchvision are listed explicitly only so that the [tool.uv.sources] rule for
+# them applies: uv ignores sources for packages that are merely transitive dependencies.
+docling = ["docling>=2.155,<3", "torch", "torchvision"]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
@@ -28,6 +35,9 @@ select = ["E", "F", "I", "B", "UP", "SIM"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "real_docling: runs the real Docling engine; skipped unless Docling and its models are installed",
+]
 
 [dependency-groups]
 dev = [
@@ -45,3 +55,16 @@ dev = [
 # dropped, so every .docx fails with "Could not find the body element".
 # 6.0.2 and 5.4.0 work. Lift this once MarkItDown or lxml fixes it.
 constraint-dependencies = ["lxml<6.2"]
+
+# PyTorch on Linux comes from the CPU-only index. The default Linux wheels (arm64 as well
+# as amd64) pull about 19 NVIDIA/CUDA packages, adding gigabytes that a CPU-only container
+# can never use. macOS and Windows keep the default PyPI wheels (macOS keeps Apple GPU
+# support when run natively).
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+torchvision = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]

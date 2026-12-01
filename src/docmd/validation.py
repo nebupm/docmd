@@ -18,6 +18,16 @@ _PDF_SCAN_BYTES = 1024  # Acrobat accepts the %PDF- header anywhere in the first
 _ZIP_MAGIC = b"PK\x03\x04"
 
 _OOXML = frozenset({".docx", ".pptx", ".xlsx"})
+_IMAGE_MAGIC = {
+    ".png": (b"\x89PNG\r\n\x1a\n",),
+    ".jpg": (b"\xff\xd8\xff",),
+    ".jpeg": (b"\xff\xd8\xff",),
+    ".tif": (b"II*\x00", b"MM\x00*"),
+    ".tiff": (b"II*\x00", b"MM\x00*"),
+}
+# A small file can declare enormous dimensions and exhaust memory when decoded
+# (a "decompression bomb"). The header is read without decoding the pixels.
+MAX_IMAGE_PIXELS = 80_000_000
 _ZIP_BASED = _OOXML | {".odt", ".epub"}
 
 _LABELS = {
@@ -28,6 +38,11 @@ _LABELS = {
     ".odt": "OpenDocument file",
     ".epub": "EPUB",
     ".rtf": "RTF document",
+    ".png": "PNG image",
+    ".jpg": "JPEG image",
+    ".jpeg": "JPEG image",
+    ".tif": "TIFF image",
+    ".tiff": "TIFF image",
 }
 
 # Legacy binary formats: not supported, but we can say exactly what to do.
@@ -71,6 +86,10 @@ def validate_content(path: Path, ext: str, *, max_unzipped_bytes: int) -> None:
         if not head.startswith(_ZIP_MAGIC):
             raise _not_real(ext)
         _check_zip(path, ext, max_unzipped_bytes)
+    if ext in _IMAGE_MAGIC:
+        if not head.startswith(_IMAGE_MAGIC[ext]):
+            raise _not_real(ext)
+        _check_image(path, ext)
 
 
 def _check_zip(path: Path, ext: str, max_unzipped_bytes: int) -> None:
@@ -85,6 +104,29 @@ def _check_zip(path: Path, ext: str, max_unzipped_bytes: int) -> None:
                 raise _not_real(ext)
     except zipfile.BadZipFile:
         raise _not_real(ext) from None
+
+
+def _check_image(path: Path, ext: str) -> None:
+    """Reject images that will not decode or that declare an absurd pixel count."""
+    from PIL import Image  # Pillow ships with MarkItDown, so it is always present
+
+    try:
+        with Image.open(path) as image:
+            width, height = image.size
+    except Image.DecompressionBombError:
+        raise _image_too_large() from None
+    except (OSError, ValueError, SyntaxError):
+        raise _not_real(ext) from None
+    if width * height > MAX_IMAGE_PIXELS:
+        raise _image_too_large()
+
+
+def _image_too_large() -> DocmdError:
+    megapixels = MAX_IMAGE_PIXELS // 1_000_000
+    return DocmdError(
+        ErrorCode.TOO_LARGE,
+        f"This image has more than {megapixels} megapixels, which is over the limit.",
+    )
 
 
 def _not_real(ext: str) -> DocmdError:

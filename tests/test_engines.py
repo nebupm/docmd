@@ -266,3 +266,16 @@ def test_every_fixture_converts_or_fails_with_documented_code(
     assert converted >= 10
     # corrupt.docx, renamed.pdf, legacy.doc, empty.docx(no: converts with warning)
     assert failed >= 3
+
+
+def test_markitdown_lets_memory_errors_through(
+    fixtures: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import markitdown
+
+    def out_of_memory(*_args, **_kwargs):
+        raise MemoryError
+
+    monkeypatch.setattr(markitdown.MarkItDown, "convert_local", out_of_memory)
+    with pytest.raises(MemoryError):  # the worker maps this to "needs more memory"
+        MarkItDownEngine().convert(fixtures / "sample.csv", tmp_path / "o.md")

@@ -13,4 +13,6 @@ release/
 Dockerfile
 compose.yaml
 *.md
+!licenses/
+!licenses/*.md
 .env.example

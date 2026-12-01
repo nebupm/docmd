@@ -16,6 +16,7 @@ from pathlib import Path
 from docx import Document
 from fpdf import FPDF
 from openpyxl import Workbook
+from PIL import Image, ImageDraw, ImageFont
 from pptx import Presentation
 from pptx.util import Inches
 
@@ -143,6 +144,41 @@ def make_bad_files() -> None:
     (OUT / "legacy.doc").write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 64)
 
 
+def render_scan() -> Image.Image:
+    """A page-sized raster image of printed text, as a scanner would produce."""
+    page = Image.new("L", (1240, 1754), 255)  # A4 at 150 dpi
+    draw = ImageDraw.Draw(page)
+    big, body = ImageFont.load_default(size=84), ImageFont.load_default(size=52)
+    draw.text((120, 160), "INVOICE 2026", fill=0, font=big)
+    draw.text((120, 360), "Total due: 450 pounds", fill=0, font=body)
+    draw.text((120, 470), "Payment within thirty days", fill=0, font=body)
+    return page
+
+
+def make_scanned() -> None:
+    """An image-only PDF and the same page as a PNG: there is no text layer to extract."""
+    page = render_scan()
+    page.save(OUT / "scanned.png")
+    pdf = FPDF()
+    pdf.add_page()
+    pdf.image(page.convert("RGB"), x=0, y=0, w=210)
+    pdf.output(str(OUT / "scanned.pdf"))
+
+
+def make_twocolumn() -> None:
+    """A PDF whose reading order is the whole left column, then the whole right column."""
+    pdf = FPDF()
+    pdf.add_page()
+    pdf.set_font("Helvetica", size=12)
+    left = " ".join(f"Left column sentence number {i} keeps going." for i in range(1, 9))
+    right = " ".join(f"Right column sentence number {i} keeps going." for i in range(1, 9))
+    with pdf.text_columns(ncols=2, gutter=10) as columns:
+        columns.write(text=left)
+        columns.new_column()
+        columns.write(text=right)
+    pdf.output(str(OUT / "twocolumn.pdf"))
+
+
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     make_docx()
@@ -152,6 +188,8 @@ def main() -> None:
     make_plain()
     make_pandoc_formats()
     make_bad_files()
+    make_scanned()
+    make_twocolumn()
     for path in sorted(OUT.iterdir()):
         print(f"{path.name:28} {path.stat().st_size:>7} bytes")
 

@@ -60,6 +60,12 @@
     announcer: $("announcer"),
   };
 
+  // The "no text" hint depends on the image: only the full image runs OCR.
+  const NO_TEXT_LITE =
+    "No text found. If this is a scanned PDF, it needs the full version (OCR).";
+  const NO_TEXT_FULL =
+    "No text found, even after OCR. The page may be blank, or the scan too faint to read.";
+
   const state = {
     items: [],
     nextId: 1,
@@ -67,6 +73,7 @@
     selectedId: null,
     controller: null,
     copyTimer: null,
+    noTextHint: NO_TEXT_LITE,
   };
 
   // --- helpers ---------------------------------------------------------------------
@@ -142,6 +149,7 @@
   }
 
   function applyInfo(info) {
+    if (info.variant === "full") state.noTextHint = NO_TEXT_FULL;
     const engines = info.engines || {};
     const names = Object.keys(engines);
 
@@ -242,8 +250,7 @@
       status.textContent = item.message;
     } else if (item.markdown.trim() === "") {
       row.classList.add("is-warn");
-      status.textContent =
-        "No text found. If this is a scanned PDF, it needs the full version (OCR).";
+      status.textContent = state.noTextHint;
     } else {
       row.classList.add("is-done");
       const warning = item.warnings > 0 ? ", with a warning" : "";

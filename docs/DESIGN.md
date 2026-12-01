@@ -137,7 +137,11 @@ docmd/
 │   ├── test_naming.py
 │   ├── test_engines.py
 │   ├── test_runner.py
-│   └── test_api.py
+│   ├── test_api.py
+│   ├── test_ui.py
+│   ├── test_scripts.py
+│   └── test_docling.py          # Docling engine + image validation (real engine tests skip if absent)
+├── licenses/                    # Third-party model licences and attribution (full image)
 └── scripts/
     ├── start-mac.command        # Double-click launcher (macOS)
     ├── stop-mac.command
@@ -207,7 +211,7 @@ class EngineResult:
 
 **Pandoc** (optional; present in both images). Invoked as a subprocess: `pandoc -f <fmt> -t gfm --wrap=none <src> -o <dst>`. Available when `shutil.which("pandoc")` finds it. Used automatically for ODT, EPUB, and RTF, and selectable for DOCX and HTML. Runs with `--sandbox` so it cannot read other local files or fetch URLs, and empty anchor spans are stripped from its output.
 
-**Docling** (optional; "full" image only). Available when `import docling` succeeds. Handles PDF, DOCX, PPTX, HTML, and images; OCR enabled. Models are baked into the image at build time so no runtime downloads occur.
+**Docling** (optional; "full" image only). Available when `import docling` succeeds **and** its model directory exists (`DOCLING_ARTIFACTS_PATH`, default `~/.cache/docling/models`), so a machine with the package but no models never silently downloads anything. Handles PDF, DOCX, PPTX, HTML, and images (PNG, JPEG, TIFF). Layout analysis and table structure are on, and OCR is on (RapidOCR, running on ONNX Runtime, with the default English and Chinese models; other languages are not configured). It runs on the CPU with at most four threads and with remote services and external plugins off. Picture classification, picture description, and code and formula enrichment are off (their defaults), so those models are not shipped. Docling's `<!-- image -->` placeholders are rewritten to the same numbered image placeholders the other engines use. A page that still yields no text produces a warning saying so "even after OCR". Models are baked into the image at build time (layout, TableFormer and OCR only; 397 MB) so no runtime downloads occur, and the engine sets `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` so a missing model fails instead of reaching for the network. Model licences and attribution are in `licenses/THIRD-PARTY-MODELS.md`.
 
 > **Windows/amd64 note:** `shutil.which("pandoc")` finds `pandoc.exe` on Windows natively, so availability detection works unchanged outside the container. Never shell out through `sh -c`; always pass an argument list to `subprocess` / `asyncio.create_subprocess_exec`.
 
@@ -218,6 +222,7 @@ class EngineResult:
 | `.pdf` | `DOCMD_DEFAULT_PDF_ENGINE` | Docling in "full", MarkItDown in "lite". |
 | `.docx`, `.pptx`, `.xlsx`, `.csv`, `.html`, `.htm`, `.json`, `.xml`, `.txt` | markitdown | |
 | `.odt`, `.epub`, `.rtf` | pandoc | Rejected with a clear message if Pandoc is missing. |
+| `.png`, `.jpg`, `.jpeg`, `.tif`, `.tiff` | docling | OCR only exists in the "full" image; in "lite" these are rejected with `engine_unavailable` ("needs Docling, which isn't available in this install"). |
 | `.doc`, `.ppt`, `.xls` | none | Rejected: "Save as .docx/.pptx/.xlsx and try again." |
 
 If the user explicitly picks an engine that does not support the file's type, return `unsupported_for_engine` rather than silently falling back. The one exception is configuration: if `DOCMD_DEFAULT_PDF_ENGINE` names an engine that isn't installed (for example `docling` in the lite image), "Auto" falls back to MarkItDown for PDFs. Extension validation uses the extensions of every known engine, so a type whose engine is missing returns `engine_unavailable` rather than `unsupported_type`.
@@ -249,9 +254,13 @@ There is no per-worker memory cap by default. The guards are the container's mem
 
 ### 7.3 Performance expectations
 
-Subprocess startup plus MarkItDown import costs roughly 1–2 s per conversion in the original estimate. That is acceptable for 2–3 users. Docling import and model load can take considerably longer per subprocess; if that proves painful, the follow-up is a small persistent worker pool for Docling (section 13). Measure and record actual numbers during Phase 6.
+Subprocess startup plus MarkItDown import costs roughly 1–2 s per conversion in the original estimate. That is acceptable for 2–3 users. Docling import and model load take considerably longer per subprocess (measured below); if that proves painful, the follow-up is a small persistent worker pool for Docling (section 13).
 
 **Measured (lite, arm64, Docker Desktop on an M4, small fixtures, 7 runs each):** MarkItDown formats 570–670 ms wall-clock per request (worker about 410–500 ms, most of it interpreter start and imports); Pandoc formats about 150 ms. Idle container: about 125 MiB, 21 processes. Large documents will take longer than these fixtures.
+
+**Measured (full image, same machine, 8 CPUs, 3 runs each):** Docling takes about 4.5–5.7 s for a one-page file, almost all of it loading the models in a fresh subprocess (the layout, table and OCR models); scanned pages and images are no slower than text pages. MarkItDown formats in the same image still take 0.6–0.7 s. A 20-page PDF with a table on every page took 33 s with Docling (about 4.5 s fixed plus about 1.4 s per page), against 1.3 s for MarkItDown, and Docling found all 20 tables where MarkItDown found none. So the 300 s timeout covers very roughly 200 pages. Two conversions running at once each take about twice as long, because they share the CPU.
+
+**Memory (full image):** the container peaked at 1.4 GB for one-page files, 2.5 GB for one 20-page PDF, and 4.5 GB for two 20-page PDFs converting at the same time, inside the 6 GB limit with no OOM kill. A third simultaneous request waited 30 s and got a clean 503 `busy`. Memory grows with page count, so very long documents may need a higher `DOCMD_MEM_LIMIT`; an OOM kill is reported as "needs more memory than is available" and the server survives (see 7.2).
 
 ---
 
@@ -312,13 +321,14 @@ FastAPI's interactive `/docs` and `/redoc` pages are disabled: they load Swagger
 
 - Extension allowlist (from the registry).
 - Magic-byte check: `%PDF-` for PDF; `PK\x03\x04` for OOXML/ODT/EPUB containers; for OOXML also confirm `[Content_Types].xml` exists in the archive.
+- Image checks (PNG, JPEG, TIFF): the signature must match the extension, the header must parse, and the declared size must not exceed 80 megapixels. The header is read without decoding the pixels, so a tiny file that declares enormous dimensions (a decompression bomb) is rejected cheaply with `too_large`. This sits alongside the upload size limit, the timeout and subprocess isolation.
 - Zip-bomb guard for zip-based formats: sum `file_size` across the central directory and reject over `DOCMD_MAX_UNZIPPED_MB`; reject more than 10,000 members.
 - Size enforced while streaming the upload.
 - Never pass user-controlled strings to a shell. Original filenames are used only for the output name, after sanitizing.
 
 ### 9.3 Container hardening
 
-Non-root user (UID 10001), `read_only: true` root filesystem, `tmpfs` at `/tmp`, `cap_drop: [ALL]`, `security_opt: [no-new-privileges:true]`, a `pids_limit`, and a memory limit. Verified in Phase 4 for the lite image: it runs with all of these, `/tmp` is mounted `noexec,nosuid,nodev` by default and nothing needs to execute from it, and caches and `HOME` point at `/tmp`. The container also runs with `init: true`: when a timed-out worker's process group is killed, its Pandoc child is re-parented to PID 1, which must reap it (measured: 2 zombies without an init process, 0 with one). Verify during Phase 6 that Docling runs with a read-only root (point its caches at `/tmp` and set offline flags such as `HF_HUB_OFFLINE=1`); relax only what's necessary and document it.
+Non-root user (UID 10001), `read_only: true` root filesystem, `tmpfs` at `/tmp`, `cap_drop: [ALL]`, `security_opt: [no-new-privileges:true]`, a `pids_limit`, and a memory limit. Verified in Phase 4 for the lite image: it runs with all of these, `/tmp` is mounted `noexec,nosuid,nodev` by default and nothing needs to execute from it, and caches and `HOME` point at `/tmp`. The container also runs with `init: true`: when a timed-out worker's process group is killed, its Pandoc child is re-parented to PID 1, which must reap it (measured: 2 zombies without an init process, 0 with one). Verified in Phase 6 for the full image: Docling runs with the same hardening (read-only root, `cap_drop: [ALL]`, `no-new-privileges`, non-root, `/tmp` tmpfs) with no relaxations. The Hugging Face and matplotlib caches are pointed at `/tmp` (`HF_HOME`, `MPLCONFIGDIR`), the models are read from `/opt/models` (read-only is fine), and `HF_HUB_OFFLINE=1` / `TRANSFORMERS_OFFLINE=1` are set. Conversions of PDFs, images, DOCX, PPTX and HTML all succeed with `--network none`.
 
 ### 9.4 Optional LAN sharing
 
@@ -416,21 +426,26 @@ base     python:3.12-slim-<debian release> (pin by digest)
          + ARG TARGETARCH  (set automatically by buildx: amd64 | arm64)
 
 deps-lite  uv sync --frozen --no-dev --no-install-project (markitdown extras)
-deps-full  deps-lite + uv sync --extra docling ; prefetch Docling models into /opt/models
+deps-full  uv sync --frozen --extra docling (PyTorch from the CPU-only index)
+models     docling-tools models download layout tableformer rapidocr → /opt/models, then prune
 
 pandoc   download pandoc release tarball for linux-${TARGETARCH}; copy binary only
 
-lite     base + deps-lite venv + pandoc + src  → CMD uvicorn docmd.main:app
-full     base + deps-full venv + pandoc + models + src
+lite     runtime + deps-lite venv  → CMD uvicorn docmd.main:create_app --factory
+runtime  base + non-root user 10001 + pandoc + env + healthcheck + CMD (shared)
+full     runtime + deps-full venv + /opt/models + /licenses; env: DOCLING_ARTIFACTS_PATH, HF_HUB_OFFLINE=1,
+         TRANSFORMERS_OFFLINE=1, HF_HOME/MPLCONFIGDIR under /tmp, DOCMD_DEFAULT_PDF_ENGINE=docling, DOCMD_TIMEOUT_S=300
 ```
 
 Healthcheck uses Python (`python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz')"`) so no `curl` is needed in the slim image.
 
 > **Windows/amd64 note (native binaries):** Anything downloaded in the Dockerfile must select its artifact by `TARGETARCH`. Pandoc publishes `linux-amd64` and `linux-arm64` tarballs, so the URL is templated on `${TARGETARCH}`. Never hard-code `arm64` because the dev machine is an M4.
 
-> **Windows/amd64 note (PyTorch):** On `linux/amd64`, the default PyPI `torch` wheel pulls in CUDA libraries and adds several GB. Configure uv to take `torch` from the CPU-only index (`https://download.pytorch.org/whl/cpu`) on Linux, using an explicit index plus a `sys_platform == 'linux'` source marker in `pyproject.toml`. On `linux/arm64` the default wheel is already CPU-only. On macOS (native dev), keep the default PyPI wheel so MPS works.
+> **Windows/amd64 note (PyTorch):** On Linux the default PyPI `torch` wheels pull in about 19 NVIDIA/CUDA packages and add gigabytes that a CPU-only container can never use. **This applies to `linux/arm64` as well as `linux/amd64`** (an earlier version of this note wrongly said arm64 was already CPU-only; the lock resolution showed otherwise). `pyproject.toml` therefore takes `torch` and `torchvision` from the CPU-only index (`https://download.pytorch.org/whl/cpu`, an explicit uv index) with a `sys_platform == 'linux'` source marker. Two details matter: `tool.uv.sources` only applies to packages the project depends on directly, so `torch` and `torchvision` are listed in the `docling` extra even though Docling already requires them; and the lock then records `2.15.0+cpu` for Linux and the normal PyPI wheels for macOS and Windows (macOS keeps Apple GPU support when run natively). The lock contains no `nvidia-*`, `triton` or `cuda-*` packages.
 
 > **M4 note (GPU):** Containers on macOS cannot use the Apple GPU (MPS). Docling in the container runs CPU-only. The M4 CPU handles this reasonably; if GPU acceleration is ever needed, run natively outside the container.
+
+> **Image size (full, measured in Phase 6):** 3.58 GB on disk for linux/arm64 and 3.87 GB for linux/amd64 (which passes the smoke test under emulation on the M4). Compared with lite (909 MB) the difference is the PyTorch CPU build and Docling's dependencies (about 2.3 GB) plus 398 MB of models (layout 172 MB, TableFormer 213 MB, OCR 33 MB, after removing the files the pipeline does not use). It contains no `nvidia-*`, `triton` or `cuda-*` packages, and `torch.cuda.is_available()` is false. The build takes about 2 minutes natively on the M4 (more on a first run that downloads everything), and the models are downloaded during that build only.
 
 > **Image size (lite, linux/arm64, measured in Phase 4):** 909 MB on disk, 201 MB compressed. The Pandoc binary is 174 MB of that (about 19%), and the Python environment is 351 MB (pandas 83 MB, onnxruntime 63 MB, numpy 39 MB). Pandoc is pinned to 3.14 with per-architecture SHA-256 values in the Dockerfile. The base image is pinned by digest (Debian 13, Python 3.12.16) and `uv` to 0.13.9; upgrading any pin is deliberate and must be followed by the test and smoke suites.
 
@@ -544,7 +559,8 @@ A **release bundle** for a non-technical Windows user is a zip containing `compo
 | Engine | Each engine converts each fixture; assert on content (a heading text, a table cell, a slide title), not exact output | pytest, skip if engine unavailable |
 | Runner | Timeout kills the worker; non-zero exit maps to `conversion_failed`; semaphore limits concurrency | pytest with a fake slow engine |
 | API | Status codes, headers, error shape, batch report, bundle naming | FastAPI TestClient |
-| Container smoke | Post every fixture to a running container; check 200 and non-empty output | `scripts/smoke.sh`, `scripts/smoke.ps1` |
+| Docling | OCR on a scanned PDF and PNG, reading order of two columns, table cells, blank-page warning, no network access; plus image validation (signatures, truncated files, decompression bombs) | `tests/test_docling.py`; the real-engine tests are marked `real_docling` and skip unless Docling and its models are installed (`uv sync --extra docling`, then `uv run docling-tools models download layout tableformer rapidocr`). An autouse fixture makes every other test behave like the lite install. |
+| Container smoke | Post every fixture to a running container; check 200 and non-empty output. Expectations for the scanned fixtures depend on the variant read from `/api/info` | `scripts/smoke.sh`, `scripts/smoke.ps1` |
 | Cross-arch | Run the smoke test against the amd64 image on the M4 (`--platform linux/amd64`, emulated) and natively on a Windows laptop | Manual per release |
 
 Fixtures are small, generated by `tests/make_fixtures.py` (python-docx, python-pptx, openpyxl, fpdf2 as dev dependencies) and committed, so tests don't depend on regeneration. Include one Unicode-heavy file name and content sample, one empty document, one corrupt file, and one renamed file (e.g. `.txt` renamed to `.pdf`).
@@ -569,7 +585,7 @@ Fixtures are small, generated by `tests/make_fixtures.py` (python-docx, python-p
 - [x] Pandoc detected via `shutil.which` (works with `pandoc.exe`).
 - [x] Output filenames valid on Windows (reserved names, forbidden chars, length).
 - [x] Dockerfile downloads keyed on `TARGETARCH`. (The amd64 image contains an x86-64 Pandoc binary.)
-- [ ] `torch` from the CPU index on Linux (avoids CUDA wheels on amd64). Pending Phase 6; the lite images contain no `torch` and no `nvidia-*` packages.
+- [x] `torch` from the CPU index on Linux (avoids CUDA wheels on both amd64 and arm64). Verified in the lock (no `nvidia-*`, `triton` or `cuda-*` packages) and in the built amd64 and arm64 full images (`torch 2.15.0+cpu`, CUDA unavailable).
 - [x] `.gitattributes` enforces LF for scripts/Dockerfile, CRLF for `.bat`/`.ps1`. (`tests/test_scripts.py` checks the resolved attributes.)
 - [ ] Batch launchers use `%~dp0`, no PowerShell dependency. Written and statically checked; waiting for a run on Windows.
 - [ ] Compose features compatible with Docker Desktop and Podman; no bind mounts. No bind mounts or volumes (verified). Docker Desktop on macOS verified; Docker Desktop on Windows and Podman not yet tried.

@@ -43,12 +43,37 @@ function Invoke-Curl([string]$out, [string[]]$curlArgs) {
     return "$status".Trim()
 }
 
+# "lite" has no OCR; "full" does. The variant is read from /api/info.
+$script:variant = 'lite'
+
 function Expected-Status([string]$name) {
     switch ($name) {
         'corrupt.docx' { return '415' }
         'renamed.pdf' { return '415' }
         'legacy.doc' { return '415' }
+        'scanned.png' { if ($script:variant -eq 'full') { return '200' } else { return '400' } }
         default { return '200' }
+    }
+}
+
+function May-Be-Empty([string]$name) {
+    if ($name.StartsWith('empty.')) { return $true }
+    if ($name -eq 'scanned.pdf' -and $script:variant -ne 'full') { return $true }
+    return $false
+}
+
+# Content checks beyond the status code. Returns $true when satisfied.
+function Extra-Check([string]$name, [string]$bodyPath, [string]$headerPath) {
+    $body = if (Test-Path $bodyPath) { Get-Content $bodyPath -Raw } else { '' }
+    $headers = if (Test-Path $headerPath) { Get-Content $headerPath -Raw } else { '' }
+    switch ($name) {
+        'scanned.pdf' {
+            if ($script:variant -eq 'full') { return $body -match '(?i)invoice' }
+            return ([string]::IsNullOrEmpty($body)) -and ($headers -match '(?im)^x-docmd-warnings: 1')
+        }
+        'scanned.png' { return ($script:variant -ne 'full') -or ($body -match '(?i)invoice') }
+        'twocolumn.pdf' { return $body -match 'Left column' }
+        default { return $true }
     }
 }
 
@@ -67,23 +92,35 @@ try {
     Write-Host "`nInfo"
     $out = Join-Path $tmp 'info.json'
     $code = Invoke-Curl $out @("$base/api/info")
-    if ($code -eq '200' -and (Get-Content $out -Raw) -match '"markitdown"') {
+    $info = if ($code -eq '200') { Get-Content $out -Raw } else { '' }
+    if ($info -match '"markitdown"') {
         Pass '/api/info lists the markitdown engine'
     } else { Fail "/api/info (HTTP $code)" }
+    if ($info -match '"variant":\s*"full"') { $script:variant = 'full' }
+    Write-Host "  image variant: $($script:variant)"
+    if ($script:variant -eq 'full') {
+        if ($info -match '"docling"') { Pass 'full image lists the docling engine' }
+        else { Fail 'full image does not list the docling engine' }
+    }
 
     Write-Host "`nConverting fixtures"
     foreach ($file in Get-ChildItem -File -Path 'tests\fixtures' | Where-Object { -not $_.Name.StartsWith('.') } | Sort-Object Name) {
         $name = $file.Name
         $want = Expected-Status $name
         $out = Join-Path $tmp 'out'
-        $got = Invoke-Curl $out @('-F', "file=@$($file.FullName)", "$base/api/convert")
+        $headerFile = Join-Path $tmp 'headers'
+        $got = Invoke-Curl $out @('-D', $headerFile, '-F', "file=@$($file.FullName)", "$base/api/convert")
         $size = if (Test-Path $out) { (Get-Item $out).Length } else { 0 }
         if ($got -ne $want) {
             Fail "${name}: expected HTTP $want, got $got"
         } elseif ($want -eq '415' -and -not ((Get-Content $out -Raw) -match '"unsupported_type"')) {
             Fail "${name}: 415 without the unsupported_type error code"
-        } elseif ($want -eq '200' -and -not $name.StartsWith('empty.') -and $size -eq 0) {
+        } elseif ($want -eq '400' -and -not ((Get-Content $out -Raw) -match '"engine_unavailable"')) {
+            Fail "${name}: 400 without the engine_unavailable error code"
+        } elseif ($want -eq '200' -and -not (May-Be-Empty $name) -and $size -eq 0) {
             Fail "${name}: 200 but the Markdown is empty"
+        } elseif (-not (Extra-Check $name $out $headerFile)) {
+            Fail "${name}: HTTP $got but the content is not what the $($script:variant) image should produce"
         } else {
             Pass "$name -> HTTP $got, $size bytes"
         }

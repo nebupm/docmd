@@ -128,8 +128,24 @@ def test_release_script_normalises_batch_files_to_crlf() -> None:
     assert "start-windows.bat" in text and "stop-windows.bat" in text
 
 
+def test_release_script_selects_the_variant_and_drops_the_stale_memory_cap() -> None:
+    text = (SCRIPTS / "make-release.sh").read_text(encoding="utf-8")
+    assert "DOCMD_VARIANT=${VARIANT}" in text
+    assert "DOCMD_MEM_LIMIT=${MEMORY}" in text and "MEMORY=6g" in text
+    assert "# DOCMD_WORKER_MEM_MB=" in text  # an active cap is commented out in the bundle
+    assert '[[ "$VARIANT" == lite ]] || NAME=' in text  # variants never overwrite each other
+
+
 def test_the_pandoc_download_is_selected_by_target_architecture() -> None:
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "TARGETARCH" in dockerfile
     assert "linux-{arch}" in dockerfile
     assert "linux-arm64" not in dockerfile and "linux-amd64" not in dockerfile
+
+
+@pytest.mark.parametrize("name", ["smoke.sh", "smoke.ps1"])
+def test_smoke_scripts_read_the_image_variant_and_check_the_scanned_fixtures(name: str) -> None:
+    text = "\n".join(lines(name))
+    assert "variant" in text.lower() and "/api/info" in text
+    for needle in ("scanned.pdf", "scanned.png", "twocolumn.pdf", "engine_unavailable", "invoice"):
+        assert needle in text, f"{name} does not mention {needle}"

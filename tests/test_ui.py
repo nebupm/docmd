@@ -220,3 +220,12 @@ def test_fonts_are_served(client: TestClient) -> None:
 def test_fallback_timeout_message_does_not_promise_an_unavailable_engine() -> None:
     match = re.search(r'^\s*timeout:\s*\n?\s*"([^"]+)"', JS, re.MULTILINE)
     assert match and "Docling" not in match.group(1)
+
+
+def test_no_text_hint_depends_on_whether_the_image_can_do_ocr() -> None:
+    lite = re.search(r"NO_TEXT_LITE\s*=\s*\n?\s*\"([^\"]+)\"", JS)
+    full = re.search(r"NO_TEXT_FULL\s*=\s*\n?\s*\"([^\"]+)\"", JS)
+    assert lite and "needs the full version" in lite.group(1)
+    assert full and "even after OCR" in full.group(1)
+    assert "needs the full version" not in full.group(1)  # the full image *is* the full version
+    assert 'info.variant === "full"' in JS  # chosen from /api/info
