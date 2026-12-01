@@ -5,7 +5,7 @@ docmd converts documents (PDF, DOCX, PPTX, XLSX, HTML, CSV, …) to Markdown thr
 - Design (authoritative): `docs/DESIGN.md`
 - Phased plan with acceptance criteria: `docs/PLAN.md`
 
-Work one phase at a time. Propose your approach before writing code, and tick acceptance criteria in `docs/PLAN.md` when done. If you diverge from the design, update `docs/DESIGN.md` in the same change.
+Status: all phases (0-7) are implemented; see `docs/PLAN.md` for what was measured and what is still pending (the Windows 11 run). For changes, propose your approach before writing code, tick acceptance criteria in `docs/PLAN.md` when done, and if you diverge from the design update `docs/DESIGN.md` in the same change.
 
 ## Environment
 
@@ -25,7 +25,11 @@ uv run python tests/make_fixtures.py      # regenerate fixtures
 docker compose build && docker compose up -d                  # run lite image
 DOCMD_VARIANT=full DOCMD_MEM_LIMIT=6g docker compose up -d     # run full image
 ./scripts/smoke.sh                        # smoke-test a running instance
-docker buildx build --platform linux/amd64 --target lite -t docmd:lite-amd64 --load .
+scripts/build-image.sh linux/amd64 lite  # build for another platform (tagged docmd:lite-amd64)
+scripts/make-release.sh windows|macos [full]   # release zip into release/ (git-ignored)
+
+# Docling (the full image's engine) is optional locally; its real-engine tests skip without it:
+uv sync --extra docling && uv run docling-tools models download layout tableformer rapidocr
 ```
 
 ## Rules
@@ -43,6 +47,14 @@ Privacy and security:
 - Never log document content. Log filenames only when `DOCMD_LOG_FILENAMES=true`.
 - No CDN references in the UI; all assets are self-hosted under `src/docmd/static/`.
 - Keep the container non-root, read-only root filesystem, no volumes.
+
+Gotchas learned the hard way (details in DESIGN and PLAN):
+- `lxml` is capped below 6.2 in `pyproject.toml`: 6.2.0 breaks MarkItDown's DOCX handling.
+- `torch`/`torchvision` come from the CPU-only index on Linux (both arm64 and amd64 default wheels pull CUDA). `tool.uv.sources` only applies to direct dependencies, which is why the `docling` extra lists them.
+- The per-worker memory cap (`DOCMD_WORKER_MEM_MB`) is opt-in and must stay off by default and off in `.env.example` (`tests/test_hardening.py` checks this). A 2048 MB cap breaks Docling, and `RLIMIT_AS` was rejected because it hangs.
+- The container needs `init: true`: killing a timed-out worker's process group leaves its Pandoc child to PID 1, which must reap it.
+- Windows `.bat` files cannot be run on the dev Mac; `tests/test_scripts.py` is only a static safety net, and the checklist in `docs/PLAN.md` is the real test.
+- A project hook in `.claude/settings.json` (git-ignored by the user's global rules) runs `ruff format` and `ruff check --fix` after each edit to a Python file.
 
 Code:
 - Type hints throughout; `ruff` must pass.

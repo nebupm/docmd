@@ -4,7 +4,7 @@ Document-to-Markdown conversion service for a very small user base (2–3 people
 
 | | |
 |---|---|
-| Status | Draft v1 |
+| Status | v0.1.0: implemented and verified on macOS arm64 (see PLAN.md for the one pending Windows run) |
 | Primary dev platform | macOS on Apple Silicon (M4, `linux/arm64` containers) |
 | Secondary target | Windows 11 on x86-64 (`linux/amd64` containers via WSL2) |
 | Conversion engine | Microsoft MarkItDown (default), Pandoc (optional), Docling (optional, "full" image) |
@@ -18,7 +18,7 @@ Throughout this document, notes marked **Windows/amd64 note** call out decisions
 ### Goals
 
 1. A non-technical user opens a browser, drops in one or more documents, and gets Markdown back, with no Python, venvs, or command line involved.
-2. Supported inputs in v1: PDF, DOCX, PPTX, XLSX, CSV, HTML, JSON, XML, TXT. ODT and EPUB when Pandoc is available.
+2. Supported inputs in v1: PDF, DOCX, PPTX, XLSX, CSV, HTML, JSON, XML, TXT. ODT, EPUB and RTF through Pandoc. In the "full" image, also scanned PDFs and images (PNG, JPEG, TIFF) through OCR.
 3. Runs as a single container on a laptop (macOS arm64 or Windows amd64) with one command or a double-clickable launcher.
 4. Documents never leave the machine. No outbound network calls at runtime.
 5. One codebase that also runs natively (outside a container) on macOS and Windows, so a desktop launcher can be added later without refactoring.
@@ -233,6 +233,7 @@ If the user explicitly picks an engine that does not support the file's type, re
 
 ### 7.1 Request flow (single file)
 
+0. A request id is assigned (or an acceptable incoming `X-Request-Id` is kept) before anything else, so every response and every log line for the request carries it (section 9.5).
 1. Stream the upload to a per-request temp dir (`tempfile.mkdtemp(prefix="docmd-")`), enforcing `DOCMD_MAX_UPLOAD_MB` while streaming, not after. The multipart body is parsed directly (`uploads.py`) because FastAPI's `UploadFile` writes the whole body to disk before any check runs. In batch requests an oversized file is recorded as `too_large` in the report and its bytes are discarded; the remaining files are still processed.
 2. Validate (section 9.2).
 3. Resolve the engine (6.3).
@@ -297,6 +298,8 @@ All error responses share one shape:
 - `Content-Disposition: attachment; filename="report.md"; filename*=UTF-8''<encoded>`
 - `X-Docmd-Engine`, `X-Docmd-Duration-Ms`, and `X-Docmd-Warnings` (count)
 
+Every response from every endpoint, including errors and 401s, carries `X-Request-Id`: 12 random hex characters, or the caller's own value if it is 8 to 64 characters of `A-Z a-z 0-9 . _ -` (so a reverse proxy's id can be kept). The id is also the `request_id` field of `_report.json`, and the UI shows it next to an error as "Reference: ..." so a user can quote it.
+
 **`POST /api/convert/batch`** (multipart): fields `files` (repeated) and `engine`. Returns `application/zip` containing one `.md` per input plus `_report.json` listing per-file status, engine, duration, and error. Individual failures do not fail the batch. Intended for scripted use.
 
 **`POST /api/bundle`** (JSON): `{"files": [{"name": "report.md", "content": "..."}]}`. Returns a zip of already-converted Markdown. The UI uses this for "Download all" so nothing is converted twice. Limit total body to 50 MB.
@@ -338,7 +341,12 @@ If one laptop serves the other users, set `DOCMD_BIND_HOST=0.0.0.0` in `.env` (u
 
 ### 9.5 Logging and privacy
 
-Structured JSON logs to stdout: request id, extension, size, engine, duration, outcome. No document content is ever logged. Filenames are omitted unless `DOCMD_LOG_FILENAMES=true`.
+Structured JSON logs to stdout. Two kinds of record, both carrying `request_id`:
+
+- `convert`, one per file: extension, size, engine, duration, outcome (`ok` or the error code).
+- `request_failed`, one per request that ends in an error response, including ones that fail before any file is read (a malformed upload, for example): method, path, HTTP status, error code. It never includes the user-facing message.
+
+No document content is ever logged. Filenames are omitted unless `DOCMD_LOG_FILENAMES=true`. Because the id in the response header is the id in the logs, a user's reference leads straight to that request's records.
 
 ---
 
@@ -545,9 +553,12 @@ A **release bundle** for a non-technical Windows user is a zip containing `compo
 - **Image extraction:** write embedded images to an `images/` folder and return a zip with Markdown plus images.
 - **Rendered preview:** vendor a Markdown renderer and sanitizer locally (no CDN) for a "Rendered" toggle.
 - **Legacy formats:** a third image variant with LibreOffice headless to pre-convert `.doc/.ppt/.xls` to OOXML (adds several hundred MB).
-- **Persistent Docling worker pool:** keep models loaded between conversions to remove per-request load time.
+- **Persistent Docling worker pool:** keep models loaded between conversions to remove per-request load time. Measured at about 4.5 s of fixed cost per conversion (section 7.3), which is acceptable for two or three users, so this is only worth doing if that changes.
+- **OCR languages:** the full image's OCR uses RapidOCR's default English and Chinese models. Other languages need additional models and a configuration setting.
 - **Native desktop launcher (option 2):** PyInstaller bundle that starts uvicorn on `127.0.0.1` and opens the browser. Must be built separately on macOS and Windows (no cross-compilation), and needs code signing to avoid Gatekeeper/SmartScreen friction. Feasible only because of the portability rules in this document.
-- **CI:** GitHub Actions on Linux amd64 and arm64 runners to test both architectures.
+- **CI:** GitHub Actions on Linux amd64 and arm64 runners to test both architectures. There is no CI yet: the checks are `ruff`, `pytest` (with and without Docling), the container smoke test, and the amd64 image run under emulation, all run by hand.
+- **Error shape for 404 and 405:** unknown paths and wrong methods still return Starlette's default body, not the shared error shape, because section 8 defines no code for them.
+- **Lifting the `lxml<6.2` cap** once MarkItDown or lxml fixes the DOCX regression (section 3).
 
 ---
 
@@ -570,7 +581,7 @@ Fixtures are small, generated by `tests/make_fixtures.py` (python-docx, python-p
 ## 15. Versioning
 
 - App version in `pyproject.toml`, exposed via `docmd.__version__` and `/api/info`.
-- Image tags: `docmd:<version>-lite`, `docmd:<version>-full`, plus moving `docmd:lite` / `docmd:full`.
+- Image tags: the moving tags `docmd:lite` and `docmd:full` (what compose and the launchers use); `scripts/build-image.sh` also tags `docmd:<variant>-<arch>`. Release bundles are what carry the version: `docmd-<version>-<os>-<arch>[-full].zip`, with the same version as the git tag `v<version>`.
 - Pin MarkItDown, Docling, Pandoc, the uv image, and the Python base image. Upgrade deliberately and re-run the full test and smoke suite.
 
 ---

@@ -448,8 +448,10 @@ def test_failed_conversions_are_logged_with_the_error_code(
 ) -> None:
     with make_client() as c:
         c.post("/api/convert", files={"file": upload(fixtures, "renamed.pdf")})
-    (record,) = log_lines(capsys.readouterr().out)
-    assert record["outcome"] == "unsupported_type"
+    records = {r["event"]: r for r in log_lines(capsys.readouterr().out)}
+    assert records["convert"]["outcome"] == "unsupported_type"  # the per-file record
+    assert records["request_failed"]["code"] == "unsupported_type"  # the request-level record
+    assert records["convert"]["request_id"] == records["request_failed"]["request_id"]
 
 
 # --- timeout hint wiring and disabled docs pages -------------------------------------------------

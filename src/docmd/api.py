@@ -19,7 +19,7 @@ from docmd.bundling import REPORT_NAME, build_report, build_zip
 from docmd.config import Settings
 from docmd.engines.registry import Registry
 from docmd.errors import DocmdError
-from docmd.logs import log_event, new_request_id
+from docmd.logs import log_event
 from docmd.naming import dedupe, safe_output_name
 from docmd.runner import Runner
 from docmd.uploads import Upload, bad_request, read_body_limited, receive_multipart
@@ -201,7 +201,7 @@ _BUNDLE_BODY = {
 async def convert(request: Request) -> Response:
     """Convert one document. Multipart fields: ``file`` and optional ``engine``."""
     state = _state(request)
-    request_id = new_request_id()
+    request_id = request.state.request_id
     workdir = Path(tempfile.mkdtemp(prefix="docmd-"))
     try:
         form = await receive_multipart(
@@ -236,7 +236,7 @@ async def convert(request: Request) -> Response:
 async def convert_batch(request: Request) -> Response:
     """Convert several documents into one zip. Failures are listed in ``_report.json``."""
     state = _state(request)
-    request_id = new_request_id()
+    request_id = request.state.request_id
     workdir = Path(tempfile.mkdtemp(prefix="docmd-"))
     try:
         form = await receive_multipart(
@@ -291,7 +291,7 @@ async def convert_batch(request: Request) -> Response:
                         "error": {"code": error.code.value, "message": error.message},
                     }
                 )
-        entries.append((REPORT_NAME, build_report(report)))
+        entries.append((REPORT_NAME, build_report(report, request_id)))
         archive = build_zip(entries)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)

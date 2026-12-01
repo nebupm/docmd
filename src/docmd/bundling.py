@@ -21,9 +21,10 @@ def build_zip(entries: Iterable[tuple[str, bytes]]) -> bytes:
     return buffer.getvalue()
 
 
-def build_report(files: list[dict[str, Any]]) -> bytes:
+def build_report(files: list[dict[str, Any]], request_id: str | None = None) -> bytes:
     failed = sum(1 for f in files if f["status"] != "ok")
     report = {
+        "request_id": request_id,
         "summary": {"total": len(files), "succeeded": len(files) - failed, "failed": failed},
         "files": files,
     }

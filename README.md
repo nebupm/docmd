@@ -29,7 +29,7 @@ The first start takes a minute or two while the image loads.
 | macOS says the file is from an unidentified developer | Right-click the file, choose **Open**, then **Open**. This is needed once, for files that arrived by download or email. |
 | Windows asks about the firewall | Only happens when docmd is shared with other computers. Allow **Private networks** only. |
 | Large documents fail on Windows | Docker Desktop on Windows is limited by WSL 2 memory. Create or edit `%UserProfile%\.wslconfig` with `[wsl2]` and `memory=6GB`, then run `wsl --shutdown` and restart Docker Desktop. The default is enough for the standard ("lite") image. |
-| A conversion fails | Open a terminal in the docmd folder and run `docker compose logs`. |
+| A conversion fails | The row shows what went wrong and, for server errors, a **Reference** code. Send that code to whoever looks after docmd: it finds that request in the logs. To see the logs yourself, open a terminal in the docmd folder and run `docker compose logs`. |
 
 ### The full version (scanned documents and complex PDFs)
 

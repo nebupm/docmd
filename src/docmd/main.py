@@ -17,7 +17,8 @@ from docmd.auth import BasicAuthMiddleware
 from docmd.config import Settings
 from docmd.engines.registry import Registry
 from docmd.errors import DocmdError, ErrorCode, error_body
-from docmd.logs import configure_logging
+from docmd.logs import configure_logging, log_event
+from docmd.requestid import RequestIdMiddleware
 from docmd.runner import Runner
 from docmd.security import SecurityHeadersMiddleware
 
@@ -50,11 +51,21 @@ def create_app(
             BasicAuthMiddleware, user=settings.auth_user, password=settings.auth_password
         )
 
-    # Added last, so it is outermost and also covers 401 responses.
+    # Added last, so they are outermost and also cover 401 responses.
     app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(RequestIdMiddleware)
 
     @app.exception_handler(DocmdError)
-    async def _docmd_error(_: Request, exc: DocmdError) -> JSONResponse:
+    async def _docmd_error(request: Request, exc: DocmdError) -> JSONResponse:
+        # Metadata only: never the message (which could echo a file type) or any content.
+        log_event(
+            "request_failed",
+            request_id=getattr(request.state, "request_id", None),
+            method=request.method,
+            path=request.url.path,
+            status=exc.status_code,
+            code=exc.code.value,
+        )
         headers = {"Retry-After": "10"} if exc.code is ErrorCode.BUSY else None
         return JSONResponse(exc.to_dict(), status_code=exc.status_code, headers=headers)
 

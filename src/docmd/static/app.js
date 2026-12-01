@@ -133,7 +133,11 @@
     } catch (_) {
       /* not JSON: keep the generic server error */
     }
-    return { code, message: message || ERROR_MESSAGES[code] || ERROR_MESSAGES.server };
+    return {
+      code,
+      message: message || ERROR_MESSAGES[code] || ERROR_MESSAGES.server,
+      reference: response.headers.get("X-Request-Id") || "",
+    };
   }
 
   // --- startup: settings from the server ----------------------------------------------
@@ -333,7 +337,7 @@
       });
       if (!response.ok) {
         const error = await readError(response);
-        return fail(item, error.message);
+        return fail(item, error.message, error.reference);
       }
       item.markdown = await response.text();
       item.outName = filenameFrom(response, item.name.replace(/\.[^.]*$/, "") + ".md");
@@ -351,9 +355,10 @@
     }
   }
 
-  function fail(item, message) {
+  // The reference is the request id: quoting it lets an admin find this request in the logs.
+  function fail(item, message, reference) {
     item.status = "error";
-    item.message = message;
+    item.message = reference ? `${message} Reference: ${reference}` : message;
     renderRow(item);
     announce(`${item.name} could not be converted. ${message}`);
     return false;

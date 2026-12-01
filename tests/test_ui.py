@@ -229,3 +229,8 @@ def test_no_text_hint_depends_on_whether_the_image_can_do_ocr() -> None:
     assert full and "even after OCR" in full.group(1)
     assert "needs the full version" not in full.group(1)  # the full image *is* the full version
     assert 'info.variant === "full"' in JS  # chosen from /api/info
+
+
+def test_errors_show_the_request_id_as_a_reference() -> None:
+    assert 'headers.get("X-Request-Id")' in JS
+    assert "Reference:" in JS  # shown so a user can quote it when reporting a problem

@@ -308,9 +308,18 @@ Tasks:
 - Tag `v0.1.0`; build and export release bundles for macOS (arm64) and Windows (amd64).
 
 Acceptance:
-- [ ] No temp files remain after any failure scenario.
+- [x] No temp files remain after any failure scenario.
 - [ ] README lets a non-technical user go from zero to a converted file without help.
 - [ ] Tagged release with both bundles.
+
+Progress notes (Phase 7):
+- **Request ids:** every response (success, error, 401, 404) carries `X-Request-Id` (12 random hex characters, or a sensible incoming value kept, so a proxy's id survives). It is the `request_id` in every log record, in `_report.json`, and shown in the UI as "Reference: ..." next to an error. A new `request_failed` log record covers requests that fail before any file is read. Tests check that the header id equals the log id and that failure logs hold no message text, filenames or content.
+- **Temp files, in the real lite container:** after a batch mixing seven kinds of outcome, after five uploads abandoned mid-transfer, after three simultaneous 20-file batches, and after a 150-request flood, `/tmp` held no `docmd-*` directories, with no leftover worker processes and no zombies. (The two entries `.cache` and `.ses` existed before any request.) Timeout and out-of-memory paths were checked in earlier phases and again in the test suite (`test_no_temp_dirs_survive_success_or_any_failure`, `test_three_simultaneous_batches_with_contention_do_not_crash_or_leak`).
+- **Concurrency:** three simultaneous 20-file batches converted all 60 files (about 24 s each). A flood of 150 simultaneous requests against 2 slots gave 80 successes and 70 clean 503 `busy` responses with `Retry-After`, the slowest waiting about 30 s, the server healthy afterwards and memory peaking at 448 MB of the 2 GB limit; one 503's id was found in the logs. In a batch, a file that cannot get a slot is recorded as `busy` in `_report.json` and does not fail the batch.
+- **Settings file:** `tests/test_hardening.py` now guards the shipped `.env.example`: no active worker memory cap, every setting the app and compose read is documented, copying it does not change any default, localhost-only bind, and no auth or filename logging by default.
+- **Docs:** DESIGN updated for what was built (status, inputs including images and OCR, request ids and the two log records, versioning and tags, future work including the lack of CI). README gained the Reference-code guidance. CLAUDE.md records the status and the gotchas.
+- **Bundles built** with `scripts/make-release.sh`: `release/docmd-0.1.0-macos-arm64.zip` (about 190 MB) and `release/docmd-0.1.0-windows-amd64.zip` (about 205 MB). The macOS bundle was unzipped elsewhere, the local image deleted, and its `Start docmd.command` run: it loaded the tar, started, and the smoke test passed 23 of 23. Full-variant bundles are built on demand with `make-release.sh <windows|macos> full`.
+- **Still to do:** (1) the README criterion needs someone who has not seen the project to follow it from zero; (2) the tag `v0.1.0` is created after the final commit; (3) the Windows 11 checklist from Phase 5 is still unrun, and the Windows bundle is the one to test with.
 
 ---
 
