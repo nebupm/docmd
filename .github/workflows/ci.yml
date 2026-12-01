@@ -1,0 +1,121 @@
+# Continuous integration: runs on every pull request and every push to main.
+#
+#   lint         Python lint and format checks (ruff), plus Dockerfile, shell scripts,
+#                workflow files and the compose file.
+#   test         the Python test suite on Linux (required) and Windows (informational).
+#   image-smoke  builds the "lite" image and exercises it the way a user would run it.
+#
+# Nothing here uses secrets, so it is safe to run for pull requests from forks.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.13.9" # keep in step with the uv image pinned in the Dockerfile
+
+jobs:
+  lint:
+    name: Lint and format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Lockfile matches pyproject.toml
+        run: uv lock --check
+
+      # Rules are set in pyproject.toml: pycodestyle, pyflakes, isort, bugbear, pyupgrade, simplify.
+      - name: Ruff lint
+        run: uv run ruff check .
+
+      - name: Ruff format check
+        run: uv run ruff format --check .
+
+      - name: Dockerfile lint (hadolint)
+        run: docker run --rm -i hadolint/hadolint:v2.15.1 hadolint - < Dockerfile
+
+      - name: Shell scripts (shellcheck)
+        run: docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.11.0 -x scripts/*.sh scripts/*.command
+
+      - name: Workflow files (actionlint)
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
+
+      - name: Compose file is valid
+        run: docker compose config -q
+
+  test:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # The Windows run is informational until it has been seen green: a failure there is
+    # reported but does not fail the workflow. Make it required by setting this to false.
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            experimental: false
+          - os: windows-latest
+            experimental: true
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      # Pandoc is optional; with it installed the ODT, RTF and EPUB tests run instead of skipping.
+      - name: Install Pandoc
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq pandoc
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      # The tests that need Docling and its models skip themselves here; the full image is
+      # exercised by the CD workflow.
+      - name: Run tests
+        run: uv run pytest -q
+
+  image-smoke:
+    name: Image smoke test (lite)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build the lite image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: lite
+          load: true
+          tags: docmd:lite
+          provenance: false
+          cache-from: type=gha,scope=ci-lite
+          cache-to: type=gha,mode=max,scope=ci-lite
+
+      # Starts the image through compose.yaml with its real hardening, checks that it is
+      # locked down, then runs scripts/smoke.sh against it.
+      - name: Test the image
+        run: ./scripts/ci-image-test.sh lite

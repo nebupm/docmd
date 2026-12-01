@@ -1,0 +1,267 @@
+# Continuous delivery: builds, tests and publishes the docmd container images.
+#
+# There are no macOS or Windows container images. Both machines run Linux containers: a
+# Mac on Apple silicon natively as linux/arm64, Windows through WSL2 as linux/amd64. So
+# each variant (lite, full) is built for both architectures and published as ONE
+# multi-architecture tag; Docker pulls the matching one on each machine.
+#
+# Flow:
+#   prepare  checks the tag against the version in pyproject.toml and decides whether to push.
+#   build    one job per variant and architecture, each on a native runner: builds the image,
+#            tests it with scripts/ci-image-test.sh, and only then pushes it UNTAGGED (by digest).
+#   merge    runs only if every build job passed. Creates the tags and verifies that each one
+#            holds both architectures.
+# So a broken image never becomes a tag: if any variant or architecture fails its tests, no
+# tag moves and users keep the previous release.
+#
+# Triggers: pushing a tag like v0.1.1 publishes. Running it by hand is a dry run (build and
+# test only) unless "push" is ticked, which is only allowed from main or a version tag.
+#
+# Configuration lives in GitHub, not in the repository (see the README, "CI/CD"):
+#   variables (Settings > Secrets and variables > Actions > Variables)
+#     REGISTRY      registry host. Default docker.io.
+#     IMAGE_NAME    image repository, lower case, e.g. myuser/docmd. Required to push.
+#     ARM64_RUNNER  optional runner label for the arm64 builds. Default ubuntu-24.04-arm.
+#   secrets (store them in the "release" environment)
+#     REGISTRY_USERNAME, REGISTRY_PASSWORD   registry login. For Docker Hub the password is an
+#                                            access token with Read & Write permission. For ghcr.io they
+#                                            can be left unset: the built-in GITHUB_TOKEN is used.
+name: CD
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      push:
+        description: "Push the images to the registry (leave unticked for a build-and-test dry run)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ${{ vars.REGISTRY || 'docker.io' }}
+  IMAGE_NAME: ${{ vars.IMAGE_NAME }}
+
+jobs:
+  prepare:
+    name: Prepare
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      push: ${{ steps.meta.outputs.push }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Decide the version and whether to push
+        id: meta
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          WANT_PUSH: ${{ inputs.push }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -1)"
+          if [ -z "$version" ]; then
+            echo "::error::could not read the version from pyproject.toml"
+            exit 1
+          fi
+
+          push=false
+          if [ "$EVENT" = push ]; then
+            push=true
+            if [ "${REF_NAME#v}" != "$version" ]; then
+              echo "::error::tag $REF_NAME does not match the version $version in pyproject.toml"
+              exit 1
+            fi
+          elif [ "$WANT_PUSH" = true ]; then
+            case "$REF" in
+              refs/heads/main | refs/tags/v*) push=true ;;
+              *)
+                echo "::error::pushing is only allowed from main or a version tag (this run is on $REF)"
+                exit 1
+                ;;
+            esac
+          fi
+
+          if [ "$push" = true ]; then
+            if [ -z "$IMAGE_NAME" ]; then
+              echo "::error::set the repository variable IMAGE_NAME (for example myuser/docmd) before publishing"
+              exit 1
+            fi
+            if ! printf '%s' "$IMAGE_NAME" | grep -Eq '^[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)+$'; then
+              echo "::error::IMAGE_NAME must be lower case and look like owner/name, got: $IMAGE_NAME"
+              exit 1
+            fi
+          fi
+
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "push=$push" >> "$GITHUB_OUTPUT"
+          {
+            echo "### docmd $version"
+            if [ "$push" = true ]; then
+              echo "Publishing to \`$REGISTRY/$IMAGE_NAME\`."
+            else
+              echo "Dry run: images are built and tested but not pushed."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build and test ${{ matrix.variant }} (${{ matrix.arch }})
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    environment: release
+    permissions:
+      contents: read
+      packages: write # only used when publishing to ghcr.io with the built-in token
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { variant: lite, arch: amd64, platform: linux/amd64, runner: ubuntu-latest }
+          - { variant: lite, arch: arm64, platform: linux/arm64, runner: "${{ vars.ARM64_RUNNER || 'ubuntu-24.04-arm' }}" }
+          - { variant: full, arch: amd64, platform: linux/amd64, runner: ubuntu-latest }
+          - { variant: full, arch: arm64, platform: linux/arm64, runner: "${{ vars.ARM64_RUNNER || 'ubuntu-24.04-arm' }}" }
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Log in to the registry
+        if: needs.prepare.outputs.push == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.REGISTRY_USERNAME || github.actor }}
+          password: ${{ secrets.REGISTRY_PASSWORD || secrets.GITHUB_TOKEN }}
+
+      - name: Build the image (loaded locally so it can be tested)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: ${{ matrix.variant }}
+          platforms: ${{ matrix.platform }}
+          load: true
+          tags: docmd:${{ matrix.variant }}
+          provenance: false
+          cache-from: type=gha,scope=${{ matrix.variant }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.variant }}-${{ matrix.arch }}
+
+      # Starts the image through compose.yaml with its real hardening, checks that it is
+      # locked down, runs scripts/smoke.sh, and (full only) converts the OCR fixtures with
+      # networking disabled.
+      - name: Test the image
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: ./scripts/ci-image-test.sh "$VARIANT"
+
+      # Reached only if the tests passed. The layers come from the cache of the build above,
+      # so this pushes what was tested. The image is untagged: nothing can pull it yet.
+      - name: Push by digest (untagged)
+        id: push
+        if: needs.prepare.outputs.push == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: ${{ matrix.variant }}
+          platforms: ${{ matrix.platform }}
+          provenance: false
+          sbom: false
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.variant }}-${{ matrix.arch }}
+
+      - name: Record the digest
+        if: needs.prepare.outputs.push == 'true'
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+
+      - name: Upload the digest
+        if: needs.prepare.outputs.push == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: digests-${{ matrix.variant }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    name: Publish ${{ matrix.variant }}
+    # Runs only if every build job above passed.
+    if: needs.prepare.outputs.push == 'true'
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [lite, full]
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digests-${{ matrix.variant }}-*
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Log in to the registry
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.REGISTRY_USERNAME || github.actor }}
+          password: ${{ secrets.REGISTRY_PASSWORD || secrets.GITHUB_TOKEN }}
+
+      - name: Work out the tags
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          flavor: latest=false
+          tags: |
+            type=raw,value=${{ matrix.variant }}
+            type=raw,value=${{ needs.prepare.outputs.version }}-${{ matrix.variant }}
+            type=raw,value=latest,enable=${{ matrix.variant == 'lite' }}
+
+      - name: Create the multi-architecture tags
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+        run: |
+          set -euo pipefail
+          # One manifest list per tag, pointing at the amd64 and arm64 images by digest.
+          # shellcheck disable=SC2046
+          docker buildx imagetools create \
+            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+            $(printf "$IMAGE@sha256:%s " *)
+
+      - name: Verify every tag holds both architectures
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          for ref in $TAGS; do
+            platforms="$(docker buildx imagetools inspect "$ref" --raw \
+              | jq -r '[.manifests[].platform | select(. != null) | "\(.os)/\(.architecture)"] | sort | join(",")')"
+            echo "$ref -> $platforms"
+            if [ "$platforms" != "linux/amd64,linux/arm64" ]; then
+              echo "::error::$ref has unexpected platforms: $platforms"
+              exit 1
+            fi
+          done
+          {
+            echo "### Published ${{ matrix.variant }}"
+            for ref in $TAGS; do echo "- \`$ref\` (linux/amd64, linux/arm64)"; done
+          } >> "$GITHUB_STEP_SUMMARY"

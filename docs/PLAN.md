@@ -323,6 +323,30 @@ Progress notes (Phase 7):
 
 ---
 
+## Phase 8: CI/CD and deployment documentation
+
+**Goal:** automated checks on every change, automated publishing of tested multi-architecture images to a registry, and step-by-step deployment and operations instructions for Windows and macOS.
+
+Tasks and results:
+- `.github/workflows/ci.yml`: lint and format (`ruff check`, `ruff format --check`, `uv lock --check`, `hadolint`, `shellcheck`, `actionlint`, compose validation), tests on Linux (required) and Windows (informational), and an image smoke test of the lite image.
+- `.github/workflows/cd.yml`: on version tags or by hand, builds lite and full for amd64 and arm64 on native runners, tests each image, pushes untagged by digest, and creates the multi-architecture tags only after every job passed. Registry details come from repository variables and `release` environment secrets; nothing sensitive is in the repository.
+- `scripts/ci-image-test.sh`: the image test used by CI and CD and runnable locally. `compose.yaml` gained `DOCMD_IMAGE_REPO` and `DOCMD_IMAGE_TAG` for running a published image. `.github/dependabot.yml` keeps the pinned actions current.
+- `tests/test_workflows.py` guards the properties that matter (tested before pushed, tags only after all legs pass, no literal credentials, pinned actions, least privilege). The README gained a deployment guide, an operations guide and a CI/CD guide; DESIGN gained section 16.
+- Fixed along the way: `shellcheck` at its default severity reported nine notes on the existing scripts (an `ls | head`, `A && B || C` patterns, two deliberate single-quoted strings); all are resolved and the tools are clean at their strictest settings.
+
+Verification done locally: the three lint tools are clean; the CI test job passes in a fresh Ubuntu 24.04 amd64 container (321 passed, 10 skipped, with apt's Pandoc 3.1.3); `scripts/ci-image-test.sh` passes for lite and for full (including the offline OCR conversions); and the CD logic was replayed against a local registry for both architectures, producing three multi-architecture tags, followed by a deployment from that registry using only `compose.yaml`.
+
+Acceptance:
+- [x] CI covers Python lint, format check and coding-standard linting (plus Dockerfile, shell, workflow and compose checks).
+- [x] CI runs the tests and a basic-functionality test of the built image.
+- [x] CD builds the container images for both Apple-silicon Macs (`linux/arm64`) and Windows (`linux/amd64`), for both variants, and tests them before publishing.
+- [x] Registry details are repository configuration (variables and environment secrets), not committed.
+- [x] The workflows pass `actionlint`, and the release logic was replayed against a local registry.
+- [ ] A first real run on GitHub: set the variables and secrets, run CD as a dry run, then publish (README section 4). This needs the repository and a Docker Hub token.
+- [ ] The Windows 11 run of the deployment guide (Phase 5 checklist plus README section 2.2), to be reported back by the maintainer.
+
+---
+
 ## Effort estimate
 
 | Phase | Rough effort with Claude Code |

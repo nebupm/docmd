@@ -37,7 +37,7 @@ select = ["E", "F", "I", "B", "UP", "SIM"]
 testpaths = ["tests"]
 filterwarnings = [
     # Starlette's test client suggests a different HTTP library; harmless for our tests.
-    "ignore:Using `httpx` with `starlette.testclient`:DeprecationWarning",
+    "ignore:Using `httpx` with `starlette.testclient`:starlette.exceptions.StarletteDeprecationWarning",
 ]
 markers = [
     "real_docling: runs the real Docling engine; skipped unless Docling and its models are installed",

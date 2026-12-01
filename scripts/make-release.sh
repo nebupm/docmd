@@ -56,7 +56,10 @@ else
     cp "scripts/$f" "$STAGE/scripts/$f"
     chmod +x "$STAGE/scripts/$f"
   done
+  # The single quotes are deliberate: $(dirname "$0") must reach the wrapper unexpanded.
+  # shellcheck disable=SC2016
   printf '#!/bin/sh\nexec "$(dirname "$0")/scripts/start-mac.command"\n' >"$STAGE/Start docmd.command"
+  # shellcheck disable=SC2016
   printf '#!/bin/sh\nexec "$(dirname "$0")/scripts/stop-mac.command"\n' >"$STAGE/Stop docmd.command"
   chmod +x "$STAGE/Start docmd.command" "$STAGE/Stop docmd.command"
   cp scripts/release-readme-macos.txt "$STAGE/README.txt"

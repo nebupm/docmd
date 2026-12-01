@@ -82,7 +82,10 @@ fi
 
 # 3. Image -------------------------------------------------------------------------------
 if ! $ENGINE image inspect "docmd:${VARIANT}" >/dev/null 2>&1; then
-  TAR="$(ls "docmd-${VARIANT}"-*.tar 2>/dev/null | head -1)"
+  TAR=""
+  for candidate in "docmd-${VARIANT}"-*.tar; do
+    if [ -f "$candidate" ]; then TAR="$candidate"; break; fi
+  done
   if [ -n "$TAR" ]; then
     echo "Loading docmd. This happens once and can take a minute..."
     $ENGINE load -i "$TAR" || fail "The docmd image file couldn't be loaded. Try downloading the bundle again."

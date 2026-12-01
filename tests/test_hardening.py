@@ -188,6 +188,9 @@ def test_a_flood_of_single_requests_is_answered_with_success_or_a_clean_503(
 
 ENV_EXAMPLE = ROOT / ".env.example"
 COMPOSE_ONLY = {"DOCMD_VARIANT", "DOCMD_BIND_HOST", "DOCMD_MEM_LIMIT"}
+# Advanced compose settings for running a published image. They are deliberately kept out
+# of the settings file that non-technical users copy, and documented in the README instead.
+COMPOSE_ADVANCED = {"DOCMD_IMAGE_REPO", "DOCMD_IMAGE_TAG"}
 
 
 def env_example_lines() -> tuple[dict[str, str], set[str]]:
@@ -218,11 +221,19 @@ def test_env_example_documents_every_setting_the_app_and_compose_read() -> None:
     assert in_code, "no settings found in config.py"
     assert in_code <= mentioned, f"undocumented settings: {sorted(in_code - mentioned)}"
     compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
-    in_compose = set(re.findall(r"\$\{(DOCMD_[A-Z_]+)", compose))
+    in_compose = set(re.findall(r"\$\{(DOCMD_[A-Z_]+)", compose)) - COMPOSE_ADVANCED
     assert in_compose <= mentioned, (
         f"undocumented compose settings: {sorted(in_compose - mentioned)}"
     )
     assert mentioned >= COMPOSE_ONLY
+
+
+def test_advanced_image_settings_are_in_compose_and_documented_in_the_readme() -> None:
+    compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for name in COMPOSE_ADVANCED:
+        assert f"${{{name}" in compose, f"{name} is not used by compose.yaml"
+        assert name in readme, f"{name} is not documented in README.md"
 
 
 def test_env_example_values_are_valid_and_match_the_defaults() -> None:

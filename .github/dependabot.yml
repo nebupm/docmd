@@ -1,0 +1,7 @@
+# Keeps the pinned GitHub Actions up to date. Updates arrive as pull requests, which run CI.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

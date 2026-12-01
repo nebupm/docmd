@@ -24,6 +24,7 @@ SHELL_SCRIPTS = [
     "build-image.sh",
     "export-image.sh",
     "make-release.sh",
+    "ci-image-test.sh",
     "start-mac.command",
     "stop-mac.command",
 ]

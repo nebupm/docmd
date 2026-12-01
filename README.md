@@ -8,7 +8,24 @@ service.
 Built for a very small group (two or three people). It also has a small HTTP API; the
 machine-readable spec is served at `/openapi.json`.
 
-## Using docmd (no technical knowledge needed)
+## Contents
+
+1. [Quick start](#1-quick-start)
+2. [Deployment: from scratch to a running docmd](#2-deployment-from-scratch-to-a-running-docmd)
+   ([Windows](#22-windows-11-step-by-step) · [macOS](#23-macos-step-by-step) ·
+   [from the registry](#24-route-b-deploy-from-the-registry) · [verify](#25-check-that-it-works) ·
+   [full version](#26-the-full-version-scanned-documents-and-complex-pdfs) ·
+   [sharing](#27-sharing-with-other-computers))
+3. [Operations](#3-operations)
+   ([commands](#31-everyday-commands) · [settings](#32-settings-reference) ·
+   [logs](#33-logs-health-and-reference-codes) · [updating](#34-updating-and-rolling-back) ·
+   [resources](#35-resource-use) · [security](#36-data-backups-and-security) ·
+   [uninstall](#37-uninstalling) · [troubleshooting](#38-troubleshooting))
+4. [CI/CD (for maintainers)](#4-cicd-for-maintainers)
+5. [Running from source and development](#5-running-from-source-and-development)
+6. [Privacy and security](#6-privacy-and-security)
+
+## 1. Quick start
 
 You need **Docker Desktop** once: <https://www.docker.com/products/docker-desktop>.
 
@@ -17,51 +34,639 @@ You need **Docker Desktop** once: <https://www.docker.com/products/docker-deskto
 3. Your browser opens at <http://localhost:8080>. Drop documents on the page.
 4. Double-click **Stop docmd** when you are done.
 
-The first start takes a minute or two while the image loads.
+The first start takes a minute or two while the image loads. The rest of this document
+explains every step in detail, for both Windows and macOS, and what to do when running it
+day to day.
 
-### Troubleshooting
+---
 
-| Problem | What to do |
-|---|---|
-| "Docker is not running" | Open Docker Desktop and wait until it says the engine is running, then start docmd again. The launchers also try to open Docker for you. |
-| The port is already in use | Edit `.env` in the docmd folder and change `DOCMD_PORT=8080` to another number such as `8081`. Open `http://localhost:8081`. If there is no `.env`, copy `.env.example` to `.env`. |
-| Windows says "Windows protected your PC" | Click **More info**, then **Run anyway**. Windows does this for downloaded files. |
-| macOS says the file is from an unidentified developer | Right-click the file, choose **Open**, then **Open**. This is needed once, for files that arrived by download or email. |
-| Windows asks about the firewall | Only happens when docmd is shared with other computers. Allow **Private networks** only. |
-| Large documents fail on Windows | Docker Desktop on Windows is limited by WSL 2 memory. Create or edit `%UserProfile%\.wslconfig` with `[wsl2]` and `memory=6GB`, then run `wsl --shutdown` and restart Docker Desktop. The default is enough for the standard ("lite") image. |
-| A conversion fails | The row shows what went wrong and, for server errors, a **Reference** code. Send that code to whoever looks after docmd: it finds that request in the logs. To see the logs yourself, open a terminal in the docmd folder and run `docker compose logs`. |
+## 2. Deployment: from scratch to a running docmd
 
-### The full version (scanned documents and complex PDFs)
+### 2.1 What you are deploying
+
+docmd is one **Linux container**. There are no separate "macOS" or "Windows" builds of it:
+
+| Your computer | How it runs the container | Image architecture |
+|---|---|---|
+| Mac with Apple silicon (M1 or later) | Docker Desktop, natively | `linux/arm64` |
+| Mac with an Intel chip | Docker Desktop | `linux/amd64` |
+| Windows 11 or 10 (Intel or AMD) | Docker Desktop with WSL 2 | `linux/amd64` |
+| Windows on ARM | Docker Desktop with WSL 2 | `linux/arm64` |
+
+Docker picks the right architecture for you. There are two ways to get the container onto
+the computer:
+
+| | **Route A: release bundle** (recommended to start with) | **Route B: registry** |
+|---|---|---|
+| What you receive | One zip file (about 200 MB) containing the image and double-click launchers | Nothing but a small `compose.yaml`; the image is downloaded from Docker Hub |
+| Needs internet when starting | No | Yes, to pull the image |
+| Starting it | Double-click **Start docmd** | Two commands in a terminal |
+| Updating | Replace the bundle (see [3.4](#34-updating-and-rolling-back)) | One command |
+| Best for | People who do not use a terminal; offline or locked-down machines | Whoever looks after docmd; quick updates and rollbacks |
+
+Both routes end with the same running container and the same web page.
+
+### 2.2 Windows 11 step by step
+
+**What you need**
+
+- Windows 11, or Windows 10 version 22H2, 64-bit. Home, Pro and Enterprise all work.
+- Administrator rights for the installation (not for using docmd afterwards).
+- At least 8 GB of memory (16 GB if you will use the [full version](#26-the-full-version-scanned-documents-and-complex-pdfs))
+  and about 5 GB of free disk space (12 GB for the full version).
+- **Virtualization switched on** in the computer's firmware. To check: press
+  `Ctrl+Shift+Esc` to open Task Manager, open the **Performance** tab, choose **CPU**, and
+  look for **Virtualization: Enabled**. If it says Disabled, restart into the firmware
+  (BIOS/UEFI) settings and enable Intel VT-x, AMD-V or SVM. The key to press at start-up
+  and the menu names depend on the manufacturer.
+
+**Step 1. Install Docker Desktop**
+
+1. Download it from <https://www.docker.com/products/docker-desktop>, or open **PowerShell**
+   and run:
+
+   ```powershell
+   winget install -e --id Docker.DockerDesktop
+   ```
+
+2. Run the installer. Leave **Use WSL 2 instead of Hyper-V** ticked.
+3. When it finishes, restart the computer if it asks you to.
+
+Docker Desktop is free for personal use, education, open-source projects and small
+businesses (fewer than 250 employees and under US$10 million revenue). Larger companies need
+a paid subscription. Podman Desktop and Rancher Desktop are free alternatives.
+
+**Step 2. Start Docker Desktop and wait for it to be ready**
+
+1. Open **Docker Desktop** from the Start menu and accept the service agreement. Signing in
+   is not required.
+2. Wait until the whale icon in the taskbar stops animating and the window shows
+   **Engine running** (bottom left). The first start can take a few minutes.
+3. If Docker says WSL 2 is missing or needs updating, open **PowerShell as administrator**
+   and run `wsl --install` (then restart), or `wsl --update` if it is already installed.
+   `wsl --status` shows the current state.
+4. If someone else installed Docker Desktop for you and you get a permission error, ask an
+   administrator to add your account to the **docker-users** group (Computer Management →
+   Local Users and Groups → Groups).
+
+**Step 3. Check that Docker works**
+
+Open a normal **PowerShell** window and run:
+
+```powershell
+docker version
+docker compose version
+docker run --rm hello-world
+```
+
+`docker version` must show both a **Client** and a **Server** section, and `hello-world`
+must print "Hello from Docker!". If it does not, fix this first: see
+[Troubleshooting](#38-troubleshooting).
+
+**Step 4. Get docmd** (choose a route)
+
+*Route A, the release bundle.* You will be given a file named like
+`docmd-0.1.0-windows-amd64.zip` (or `...-windows-amd64-full.zip` for the full version).
+
+1. Save it somewhere simple such as `C:\docmd`. Avoid folders that sync to the cloud
+   (OneDrive) and very long paths.
+2. Right-click the zip file → **Extract All…**. Do **not** run anything from inside the zip.
+3. Open the extracted folder. It contains **Start docmd**, **Stop docmd**, `README.txt`, the
+   image file (`docmd-lite-amd64.tar`), `compose.yaml` and `.env.example`.
+
+*Route B, the registry.* Go to [2.4](#24-route-b-deploy-from-the-registry) instead of the
+next step.
+
+**Step 5. Start docmd (Route A)**
+
+1. Double-click **Start docmd**.
+2. Windows may show **"Windows protected your PC"** because the file was downloaded. Click
+   **More info**, then **Run anyway**.
+3. A black window opens and reports its progress. The first time it says **"Loading docmd…"**
+   (one to two minutes); after that it starts in seconds. If Docker Desktop is not running, the
+   launcher starts it and waits.
+4. When it says **"docmd is running at http://localhost:8080"** your browser opens on the page.
+
+You should not see a Windows Firewall prompt: by default docmd answers only on this computer.
+
+**Step 6. Use it and stop it**
+
+Drop documents onto the page, use **Preview** and **Download**. When you are finished,
+double-click **Stop docmd**. Starting docmd again is quick, and it is also fine to leave it
+running: it does nothing while idle.
+
+Now [check that it works](#25-check-that-it-works).
+
+### 2.3 macOS step by step
+
+**What you need**
+
+- A Mac with macOS 13 or later. Apple silicon (M1 or later) works with both routes; an Intel
+  Mac works with Route B (the release bundle is built for Apple silicon).
+- About 5 GB of free disk space (12 GB for the full version) and 8 GB of memory or more.
+
+**Step 1. Install Docker Desktop**
+
+1. Download it from <https://www.docker.com/products/docker-desktop>. Choose **Apple chip**
+   or **Intel chip** to match your Mac (Apple menu → **About This Mac** tells you which).
+   Or, if you use Homebrew: `brew install --cask docker`.
+2. Open the downloaded file and drag **Docker** into **Applications**.
+3. Open **Docker** from Applications. Accept the agreement and give your password when it
+   asks to install its helper. Signing in is not required.
+4. Wait until the whale icon in the menu bar stops animating and the window says **Engine
+   running**.
+
+OrbStack and Colima also work, as long as the `docker` command is available.
+
+**Step 2. Check that Docker works**
+
+Open **Terminal** (Spotlight → "Terminal") and run:
+
+```bash
+docker version
+docker compose version
+docker run --rm hello-world
+```
+
+`docker version` must show a **Client** and a **Server**, and `hello-world` must print
+"Hello from Docker!".
+
+**Step 3. Get docmd and start it (Route A)**
+
+1. Download the file named like `docmd-0.1.0-macos-arm64.zip` and double-click it to unzip.
+2. Open the folder and double-click **Start docmd.command**.
+3. The first time, macOS may say the file is from an **unidentified developer** (it does
+   this for anything downloaded or emailed). Right-click the file, choose **Open**, then
+   click **Open**. You only need to do this once.
+4. A Terminal window opens. The first time it says **"Loading docmd…"** (one to two minutes).
+   If Docker is not running, the launcher opens it and waits. When it says **"docmd is
+   running at http://localhost:8080"** your browser opens on the page.
+
+Double-click **Stop docmd.command** when you are finished.
+
+*Route B, the registry*, is described next.
+
+### 2.4 Route B: deploy from the registry
+
+This route downloads the image from Docker Hub, so it needs internet access the first time,
+and it needs the image to have been published (see [CI/CD](#4-cicd-for-maintainers)). The
+same commands work on Windows (PowerShell) and macOS (Terminal), except where marked.
+
+**1. Make a folder with the compose file and a settings file.**
+
+You need two things in one folder: `compose.yaml` and a small `.env` settings file that says
+which image to pull. Get `compose.yaml` from the repository (open the file on GitHub and
+choose **Raw**, or clone the repository) or copy it out of any release bundle. Replace `YOUR-DOCKERHUB-USER`
+with the Docker Hub account the images are published under.
+
+Windows (PowerShell):
+
+```powershell
+mkdir C:\docmd
+cd C:\docmd
+# put compose.yaml in this folder, then:
+Set-Content -Path .env -Value "DOCMD_IMAGE_REPO=docker.io/YOUR-DOCKERHUB-USER/docmd","DOCMD_VARIANT=lite"
+```
+
+macOS (Terminal):
+
+```bash
+mkdir ~/docmd && cd ~/docmd
+# put compose.yaml in this folder, then:
+printf 'DOCMD_IMAGE_REPO=docker.io/YOUR-DOCKERHUB-USER/docmd\nDOCMD_VARIANT=lite\n' > .env
+```
+
+If the Docker Hub repository is **private**, run `docker login` first and sign in with an
+account (or access token) that can read it.
+
+**2. Pull and start.**
+
+```bash
+docker compose pull
+docker compose up -d --no-build
+docker compose ps
+```
+
+`docker compose ps` should show `docmd` as **healthy** within about 20 seconds. Then open
+<http://localhost:8080>. The image that is used is `<DOCMD_IMAGE_REPO>:<tag>`, where the tag
+defaults to the variant (`lite` or `full`).
+
+**Pinning a version.** The moving tags `lite` and `full` always point at the latest release.
+To stay on a specific release, add `DOCMD_IMAGE_TAG=0.1.0-lite` (or `0.1.0-full`) to `.env`.
+
+### 2.5 Check that it works
+
+Do these in order. If a step fails, stop and see [Troubleshooting](#38-troubleshooting).
+
+1. **The container is healthy.** In the docmd folder run `docker compose ps`. The status
+   column must say `healthy`. (Route A launchers report this for you.)
+2. **The health endpoint answers.**
+   - Windows (PowerShell): `Invoke-RestMethod http://localhost:8080/healthz`
+   - macOS: `curl -s http://localhost:8080/healthz`
+
+   Either must show `status` / `{"status":"ok"}`.
+3. **The page loads.** Open <http://localhost:8080>. You should see the docmd page with a
+   dashed drop zone and an **Engine** selector.
+4. **A conversion works.** Drop a small Word, PDF or text file on the drop zone. The row
+   should turn green with "Converted in … s". Click **Preview** to see the Markdown, then
+   **Download**.
+5. **It is locked to this computer.** From another computer on the network,
+   `http://<this computer's address>:8080` must **not** answer (unless you deliberately
+   [shared it](#27-sharing-with-other-computers)).
+
+*Optional, if you have the repository:* the smoke test converts every sample file and checks
+the results. On macOS run `./scripts/smoke.sh`; on Windows run
+`powershell -ExecutionPolicy Bypass -File scripts\smoke.ps1`. Every line must say `PASS`.
+
+### 2.6 The full version (scanned documents and complex PDFs)
 
 The standard ("lite") version reads text-based documents. The **full** version adds
 [Docling](https://github.com/docling-project/docling): it reads scanned PDFs and images
 (PNG, JPEG, TIFF) with OCR, keeps table structure and reading order in complex PDFs, and
-uses it automatically for PDFs. It is several times larger and slower: expect seconds
-per page rather than a fraction of a second, and it needs about 6 GB of memory.
+uses it automatically for PDFs. It is several times larger and slower (seconds per page, not
+a fraction of a second), is about 4 GB on disk, and needs about 6 GB of memory.
 
-To use it, set these two lines in `.env`, then start docmd again (it will build the full
-image the first time, which takes a while and needs internet access once):
+- **Route A:** ask for the full bundle (`...-full.zip`). It is already set up for the full
+  version. To switch an existing lite installation instead, use the full bundle's files.
+- **Route B:** set these two lines in `.env`, then run `docker compose pull` and
+  `docker compose up -d --no-build`:
+
+  ```
+  DOCMD_VARIANT=full
+  DOCMD_MEM_LIMIT=6g
+  ```
+
+On Windows, Docker Desktop must be allowed that much memory: see
+[Troubleshooting](#38-troubleshooting) ("Large documents fail on Windows"). OCR works for
+English text; other languages are not set up. The models are inside the image and nothing is
+downloaded when documents are converted. Their licences are in
+[`licenses/THIRD-PARTY-MODELS.md`](licenses/THIRD-PARTY-MODELS.md).
+
+### 2.7 Sharing with other computers
+
+By default docmd answers only on the computer it runs on. To share it on a **trusted office
+network** put these in `.env` and restart (`docker compose up -d`):
 
 ```
-DOCMD_VARIANT=full
-DOCMD_MEM_LIMIT=6g
+DOCMD_BIND_HOST=0.0.0.0
+DOCMD_AUTH_USER=choose-a-username
+DOCMD_AUTH_PASSWORD=choose-a-long-password
 ```
 
-On Windows, Docker Desktop must be allowed that much memory (see the WSL 2 note above).
-OCR works for English text; other languages are not set up. The models are baked into the
-image and nothing is downloaded when documents are converted. Their licences are in
-`licenses/THIRD-PARTY-MODELS.md`.
+Always set both the username and the password when you do this. Others then use
+`http://<this computer's address>:8080` and are asked to sign in. Traffic is plain HTTP, so
+the password is not encrypted on the network: use this only on a network you trust, or put a
+reverse proxy that provides HTTPS in front of it. Windows asks once whether to allow the
+connection through the firewall: choose **Private networks** only.
 
-### Sharing with other computers
+---
 
-By default docmd answers only on the computer it runs on. To share it on a trusted office
-network, set `DOCMD_BIND_HOST=0.0.0.0` in `.env` **and** set both `DOCMD_AUTH_USER` and
-`DOCMD_AUTH_PASSWORD`. Traffic is plain HTTP, so use this only on a network you trust.
-Windows will ask whether to allow the connection the first time.
+## 3. Operations
 
-## Running from source
+All commands below are run in the **docmd folder** (the one with `compose.yaml`), in
+PowerShell on Windows or Terminal on macOS. The container is named `docmd-docmd-1`.
 
-Requires Docker with Compose v2 (or Podman).
+### 3.1 Everyday commands
+
+| What you want | Command |
+|---|---|
+| Start (Route A) | Double-click **Start docmd** |
+| Stop (Route A) | Double-click **Stop docmd** |
+| Start (any route) | `docker compose up -d --no-build` |
+| Stop | `docker compose down` |
+| Restart | `docker compose restart` |
+| Is it running and healthy? | `docker compose ps` |
+| Health check | `docker inspect --format "{{.State.Health.Status}}" docmd-docmd-1` |
+| Follow the logs | `docker compose logs -f --tail 100` |
+| Memory and CPU use | `docker stats --no-stream` |
+| Which version is running? | Windows: `Invoke-RestMethod http://localhost:8080/api/info`; macOS: `curl -s http://localhost:8080/api/info` (shows the version, the variant and the limits) |
+| Apply a change made in `.env` | `docker compose up -d --no-build` (this recreates the container) |
+
+The container restarts by itself after a crash and when Docker Desktop starts, unless you
+stopped it with `docker compose down`.
+
+### 3.2 Settings reference
+
+Settings live in a file named `.env` in the docmd folder. The Route A launchers create it from
+`.env.example` the first time; delete a line (or comment it out with `#`) to go back to its
+default. After editing, run `docker compose up -d --no-build`.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `DOCMD_PORT` | `8080` | The port on this computer. Change it if something else uses 8080, then open that port. |
+| `DOCMD_VARIANT` | `lite` | `lite` or `full` (see [2.6](#26-the-full-version-scanned-documents-and-complex-pdfs)). |
+| `DOCMD_MEM_LIMIT` | `2g` | Memory limit for the container. Use `6g` for the full version. |
+| `DOCMD_BIND_HOST` | `127.0.0.1` | `127.0.0.1` means this computer only. `0.0.0.0` shares it on the network (set the two sign-in settings too). |
+| `DOCMD_AUTH_USER`, `DOCMD_AUTH_PASSWORD` | off | If **both** are set, the page and API ask for this username and password. |
+| `DOCMD_MAX_UPLOAD_MB` | `50` | Largest single file accepted. |
+| `DOCMD_MAX_BATCH_FILES` | `20` | Most files accepted in one batch request. |
+| `DOCMD_MAX_UNZIPPED_MB` | `500` | Largest allowed size of a Word, PowerPoint, Excel or similar file once unpacked. |
+| `DOCMD_TIMEOUT_S` | `120` (lite), `300` (full) | Time allowed for one conversion before it is stopped. |
+| `DOCMD_MAX_CONCURRENT` | `2` | Conversions running at once. Others wait up to 30 seconds, then get a "busy" answer. |
+| `DOCMD_DEFAULT_PDF_ENGINE` | `markitdown` (lite), `docling` (full) | Which engine "Auto" uses for PDFs. |
+| `DOCMD_LOG_LEVEL` | `INFO` | How much is logged. |
+| `DOCMD_LOG_FILENAMES` | `false` | Whether original file names appear in the logs. |
+| `DOCMD_WORKER_MEM_MB` | off | Optional memory cap per conversion. Leave it **off**: a low value (for example 2048) makes the full version fail. |
+| `DOCMD_IMAGE_REPO` | `docmd` | Advanced. Where to pull the image from, for [Route B](#24-route-b-deploy-from-the-registry), e.g. `docker.io/<user>/docmd`. |
+| `DOCMD_IMAGE_TAG` | the variant | Advanced. Pins an exact image tag, e.g. `0.1.0-lite`. |
+
+Every setting is also described, with its rationale, in `docs/DESIGN.md` section 5.
+
+### 3.3 Logs, health and reference codes
+
+- **Health.** The container reports itself healthy when its `/healthz` page answers. Docker
+  checks every 30 seconds and shows the result in `docker compose ps`.
+- **Logs.** `docker compose logs --tail 200`. Every line is JSON and holds metadata only:
+  time, request id, file extension, size, engine, duration and outcome. Document content is
+  never logged, and file names only if you set `DOCMD_LOG_FILENAMES=true`.
+- **Reference codes.** When a conversion fails, the row on the page shows what went wrong and
+  a **Reference** (for example `1b8d9629c77f`). Whoever looks after docmd can find that
+  request: Windows `docker compose logs | Select-String 1b8d9629c77f`, macOS
+  `docker compose logs | grep 1b8d9629c77f`. The same code is in the `X-Request-Id` header
+  of every response and in the `_report.json` of batch downloads.
+- **Reporting a problem.** Send the reference code, the time, the file type and size (not the
+  file, if it is confidential), and the output of `docker compose ps`.
+
+### 3.4 Updating and rolling back
+
+docmd keeps no data, so updating means replacing the program and nothing else: your settings
+stay in `.env`.
+
+**Route B (registry):**
+
+```bash
+docker compose pull
+docker compose up -d --no-build
+```
+
+To go back to a previous release, set `DOCMD_IMAGE_TAG` to its tag (for example
+`0.1.0-lite`) in `.env` and run the two commands again. Remove the line to follow the latest
+release again.
+
+**Route A (release bundle):** the launcher only loads the image from the bundle when the
+image is *missing*, so after unzipping a newer bundle you must replace the image yourself:
+
+1. Double-click **Stop docmd** (or run `docker compose down`).
+2. Unzip the new bundle into a **new folder**, and copy your old `.env` into it if you changed
+   any settings.
+3. In the new folder open PowerShell / Terminal and load the new image:
+
+   ```bash
+   docker load -i docmd-lite-amd64.tar          # Windows. Mac: docmd-lite-arm64.tar. Full: docmd-full-<arch>.tar
+   ```
+
+4. Double-click **Start docmd** in the new folder.
+
+Keep the previous bundle until you are sure the new one works; rolling back is the same
+procedure with the old bundle.
+
+### 3.5 Resource use
+
+- Idle, docmd uses about 125 MB of memory (lite). A conversion adds a few hundred MB for its
+  short life; the full version uses about 1.5 GB for a page or two and 2.5 GB for 20 pages.
+- At most `DOCMD_MAX_CONCURRENT` (default 2) conversions run at once. A further request waits
+  up to 30 seconds and then receives a "busy" message, so the computer cannot be overwhelmed.
+- Disk: the lite image is about 0.9 GB and the full image about 3.6–3.9 GB. docmd stores no
+  documents. To see Docker's total use run `docker system df`.
+- Windows only: Docker Desktop runs inside WSL 2, which by default may take up to half of
+  the computer's memory. See [Troubleshooting](#38-troubleshooting) to change that.
+
+### 3.6 Data, backups and security
+
+- **No data to back up.** Documents are processed in a private temporary folder that is
+  deleted after each request. Nothing is stored in the container or on the computer. Keep
+  your `.env` (it holds your settings and, if you set it, the sign-in password).
+- **Local by default.** The page is served only to this computer. Sharing needs
+  `DOCMD_BIND_HOST=0.0.0.0` plus a username and password ([2.7](#27-sharing-with-other-computers)).
+- **No outbound traffic.** docmd makes no network calls when converting; the full version's
+  OCR models are inside the image. You can test this: stop docmd and run it with Docker's
+  `--network none` option.
+- **Hardened container.** It runs as an ordinary user, with a read-only filesystem, all
+  Linux capabilities removed, and limits on memory and processes.
+- **The `.env` file may contain a password** in plain text. Do not share the folder or send
+  the file by email. It is excluded from git.
+
+### 3.7 Uninstalling
+
+1. Stop docmd: **Stop docmd**, or `docker compose down`.
+2. Remove the image to free the disk space:
+   - Route A: `docker rmi docmd:lite` (or `docmd:full`)
+   - Route B: `docker rmi docker.io/YOUR-DOCKERHUB-USER/docmd:lite`
+3. Delete the docmd folder.
+4. If you no longer need Docker: remove **Docker Desktop** with the Windows *Apps & features*
+   list or by dragging it to the Bin on a Mac.
+
+### 3.8 Troubleshooting
+
+| Problem | What to do |
+|---|---|
+| `docker version` shows no **Server**, or "Docker is not running" | Open Docker Desktop and wait until it says **Engine running**, then try again. The launchers also try to open Docker for you. |
+| Windows: "WSL 2 is not installed" / Docker Desktop will not start | Open **PowerShell as administrator**, run `wsl --install`, restart. Then `wsl --update`. |
+| Windows: Docker Desktop reports "Virtualization support not detected" | Virtualization is switched off in the firmware. Enable Intel VT-x / AMD-V / SVM (see [2.2](#22-windows-11-step-by-step)). On a managed laptop your IT team may need to do this. |
+| Windows: "Access denied" / permission error running `docker` | Your account must be in the **docker-users** group (ask an administrator), then sign out and back in. |
+| Windows says "Windows protected your PC" | Click **More info**, then **Run anyway**. Windows does this for downloaded files. |
+| macOS says the file is from an unidentified developer | Right-click the file, choose **Open**, then **Open**. Needed once, for files that arrived by download or email. |
+| The port is already in use (a message mentions "port is already allocated" or "address already in use") | Edit `.env` and change `DOCMD_PORT=8080` to another number such as `8081`; open `http://localhost:8081`. To find what holds 8080: Windows `netstat -ano \| findstr :8080`, macOS `lsof -i :8080`. If there is no `.env`, copy `.env.example` to `.env` (on a Mac press `Command`+`Shift`+`.` in Finder to show files whose names start with a dot). |
+| The launcher says the image file is missing | You did not unzip the whole bundle, or `docmd-lite-*.tar` is not next to the launcher. Unzip everything into one folder and try again. |
+| Route B: `pull access denied` or `not found` | Check `DOCMD_IMAGE_REPO` and the tag. For a private repository run `docker login` first. Check the image exists: `docker buildx imagetools inspect docker.io/<user>/docmd:lite`. |
+| The container is `unhealthy` or keeps restarting | `docker compose logs --tail 100`. Look for an error near the start. |
+| A conversion says "needs more memory" | The document is too large for the memory limit. Raise `DOCMD_MEM_LIMIT` (and on Windows the WSL 2 memory, below), or try a smaller file. |
+| A conversion says "stopped after N seconds" | Try a smaller or simpler file, or raise `DOCMD_TIMEOUT_S`. |
+| "The server is busy" | Too many conversions at once. Wait a moment and try again. |
+| Large documents fail on Windows | Docker Desktop on Windows is limited by WSL 2 memory. Open Notepad and save a file named `.wslconfig` in your user folder (`%UserProfile%`) with the lines `[wsl2]` and `memory=8GB`, then run `wsl --shutdown` and restart Docker Desktop. The default is enough for the lite version; the full version needs at least 6 GB. |
+| Windows asks about the firewall | Only happens when docmd is shared with other computers. Allow **Private networks** only. |
+| A corporate proxy or antivirus blocks Docker | Ask your IT team to allow Docker Desktop and the registry (`docker.io` / `registry-1.docker.io`) for Route B. Route A needs no network access after the zip is downloaded. |
+| The full version fails every time | Make sure `DOCMD_WORKER_MEM_MB` is **not** set in `.env`, and that `DOCMD_MEM_LIMIT=6g` and WSL 2 has at least 6 GB. |
+| A conversion fails and you do not know why | The row shows a **Reference** code. Find it in the logs ([3.3](#33-logs-health-and-reference-codes)) and send it with the details listed there. |
+
+---
+
+## 4. CI/CD (for maintainers)
+
+Two GitHub Actions workflows in `.github/workflows/` keep the code healthy and publish the
+images. Nothing sensitive is stored in the repository.
+
+### 4.1 The pipelines at a glance
+
+**CI** (`ci.yml`), on every pull request and every push to `main`. It uses no secrets, so it is
+safe for pull requests from forks.
+
+| Job | What it checks |
+|---|---|
+| **Lint and format** | `ruff check` (the coding standard: pycodestyle, pyflakes, import order, bugbear, pyupgrade, simplifications), `ruff format --check`, `uv lock --check` (lockfile matches `pyproject.toml`), `hadolint` (Dockerfile), `shellcheck` (shell scripts), `actionlint` (these workflows), `docker compose config` |
+| **Tests (ubuntu-latest)** | The whole `pytest` suite on Linux. Required. |
+| **Tests (windows-latest)** | The same suite on Windows. Informational for now (a failure is shown but does not fail the run); make it required by setting `experimental: false` once it has been seen green. |
+| **Image smoke test (lite)** | Builds the lite image, starts it through `compose.yaml` with its real hardening, checks it runs as a non-root user with a read-only filesystem and dropped capabilities, and runs `scripts/smoke.sh` against it (every sample file, a batch and a bundle). |
+
+**CD** (`cd.yml`), on a version tag (`v0.1.1`) or run by hand.
+
+There are no macOS or Windows container images: a Mac runs `linux/arm64` and Windows (via
+WSL 2) runs `linux/amd64`. CD therefore builds both **variants** (`lite`, `full`) for both
+**architectures** and publishes each variant as **one multi-architecture tag**; each computer
+pulls the matching one automatically.
+
+```
+ tag v0.1.1 ──► prepare ──► build (4 jobs, native runners) ──► merge (2 jobs)
+                 │            lite/amd64   lite/arm64            lite ─► tags: lite, 0.1.1-lite, latest
+                 │            full/amd64   full/arm64            full ─► tags: full, 0.1.1-full
+                 │             each: build → test → push UNTAGGED
+                 └─ checks the tag matches the version in pyproject.toml
+```
+
+1. **prepare** reads the version from `pyproject.toml`, fails if the tag does not match it, and
+   decides whether to push.
+2. **build** runs four jobs, one per variant and architecture, each on a native runner (no
+   slow emulation). Each builds the image, **tests it** with `scripts/ci-image-test.sh`
+   (the same checks as CI, and for `full` also converts the OCR samples with networking
+   switched off), and only if that passes pushes it to the registry **untagged** (by digest),
+   so nobody can pull it yet.
+3. **merge** runs **only if every build job passed**. It creates the tags and checks that each
+   one holds both architectures. If any variant or architecture fails, no tag moves and users
+   keep the previous release.
+
+### 4.2 One-time setup
+
+Registry details live in GitHub's settings, in two kinds of place:
+
+| Kind | Name | Value | Why there |
+|---|---|---|---|
+| Repository **variable** | `REGISTRY` | `docker.io` (the default) | Not sensitive |
+| Repository **variable** | `IMAGE_NAME` | `YOUR-DOCKERHUB-USER/docmd` (lower case) | Not sensitive |
+| Repository **variable** (optional) | `ARM64_RUNNER` | a runner label, if you do not want the default `ubuntu-24.04-arm` | Not sensitive |
+| **Secret** in the `release` environment | `REGISTRY_USERNAME` | your Docker Hub user name | Credential |
+| **Secret** in the `release` environment | `REGISTRY_PASSWORD` | a Docker Hub **access token** | Credential |
+
+GitHub has no separate vault: secrets scoped to an **environment** are the right place. An
+environment can also restrict which tags may use the secrets and require a reviewer's
+approval. A pull request from a fork cannot reach them.
+
+**Step 1. Create a Docker Hub access token.** Docker Hub → your avatar → **Account settings** →
+**Personal access tokens** → **Generate new token**. Give it a name such as `docmd-ci` and the
+**Read & Write** permission (not Delete). Copy the token now; it is shown only once. (A token
+is safer than your password and can be revoked on its own.)
+
+**Step 2. Create the `release` environment.** On GitHub: repository → **Settings** →
+**Environments** → **New environment** → name it exactly `release`. Recommended: under
+**Deployment branches and tags** choose **Selected branches and tags** and add the tag rule
+`v*` (and the branch `main` if you want to publish from it manually). Optionally add
+**Required reviewers** if you want an approval before each publish.
+
+**Step 3. Add the variables and secrets.** In the same repository settings:
+**Secrets and variables → Actions → Variables** for `REGISTRY` and `IMAGE_NAME`; then in the
+**release** environment add the secrets `REGISTRY_USERNAME` and `REGISTRY_PASSWORD`. Or, with
+the [GitHub CLI](https://cli.github.com/) (`gh auth login` first):
+
+```bash
+gh variable set REGISTRY --body docker.io
+gh variable set IMAGE_NAME --body YOUR-DOCKERHUB-USER/docmd
+gh api --method PUT repos/OWNER/REPO/environments/release        # creates the environment
+gh secret set REGISTRY_USERNAME --env release --body YOUR-DOCKERHUB-USER
+gh secret set REGISTRY_PASSWORD --env release                   # prompts: paste the token
+```
+
+(Replace `OWNER/REPO` with this repository, for example `nebupm/docmd`.)
+
+**GitHub Container Registry instead of Docker Hub.** Set `REGISTRY` to `ghcr.io` and
+`IMAGE_NAME` to `owner/docmd` (lower case). Leave the two secrets unset: the workflow then
+uses the built-in `GITHUB_TOKEN`, so nothing needs to be stored.
+
+**Step 4. Optional but recommended: protect `main`.** Under **Settings → Branches**, add a rule
+for `main` that requires the checks **Lint and format**, **Tests (ubuntu-latest)** and
+**Image smoke test (lite)** to pass before merging.
+
+### 4.3 Doing a dry run first
+
+A manual run builds and tests all four images but **pushes nothing**. Use it to confirm the
+setup before the first release:
+
+```bash
+gh workflow run cd.yml          # dry run on the default branch
+gh run watch                    # follow it
+```
+
+Or in the browser: **Actions → CD → Run workflow**, leaving **Push the images** unticked.
+
+### 4.4 Publishing a release
+
+1. Change `version` in `pyproject.toml` (for example `0.1.1`) and run `uv lock` so the lockfile
+   records it (CI fails if they disagree).
+2. Commit and push to `main`, and wait for CI to pass.
+3. Tag and push the tag. It must be `v` plus the exact version:
+
+   ```bash
+   git tag -a v0.1.1 -m "docmd 0.1.1"
+   git push origin v0.1.1
+   ```
+
+4. Watch **Actions → CD**. The lite images take roughly 5–10 minutes; the full images take
+   longer (about 15–25 minutes) because they download PyTorch and the OCR models.
+
+**Publishing a version that was tagged before CD existed** (such as `v0.1.0`): the tag
+predates the workflow, so pushing it does nothing. Publish it by running CD by hand from
+`main` with pushing switched on (this works only while `main` still has that version):
+
+```bash
+gh workflow run cd.yml --ref main -f push=true
+```
+
+Manual pushing is only accepted from `main` or a version tag.
+
+### 4.5 What gets published
+
+For `IMAGE_NAME=YOUR-DOCKERHUB-USER/docmd` and version `0.1.1`:
+
+| Tag | What it is |
+|---|---|
+| `docmd:lite` | The latest lite release (moves with each release) |
+| `docmd:full` | The latest full release |
+| `docmd:0.1.1-lite`, `docmd:0.1.1-full` | Exact, immutable-by-convention releases, for pinning and rollback |
+| `docmd:latest` | Same as `lite` |
+
+Each tag is a multi-architecture manifest holding `linux/amd64` and `linux/arm64`. Check one:
+
+```bash
+docker buildx imagetools inspect docker.io/YOUR-DOCKERHUB-USER/docmd:lite
+```
+
+The run's summary page lists the tags that were published.
+
+### 4.6 Running the same checks yourself
+
+Everything CI runs can be run locally before pushing:
+
+```bash
+uv sync --frozen
+uv run ruff check . && uv run ruff format --check .
+uv lock --check
+uv run pytest -q
+
+docker compose build                          # build the lite image
+scripts/ci-image-test.sh lite                 # the CI/CD image test (use `full` for the full image)
+```
+
+`scripts/ci-image-test.sh` uses its own compose project name and port (18080), so it does not
+disturb a docmd you already have running.
+
+### 4.7 CI/CD troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `tag v… does not match the version … in pyproject.toml` | Tag and `version` must agree exactly. Fix `pyproject.toml` (and run `uv lock`) or tag again. |
+| `set the repository variable IMAGE_NAME` / `IMAGE_NAME must be lower case` | Add the variable ([4.2](#42-one-time-setup)); Docker names must be lower case, like `myuser/docmd`. |
+| `unauthorized: incorrect username or password` | Wrong `REGISTRY_USERNAME`, or the token is wrong, revoked or read-only. Create a new Read & Write token and update the secret. |
+| `denied: requested access to the resource is denied` | The Docker Hub namespace in `IMAGE_NAME` is not one your account can write to. |
+| The arm64 jobs wait forever or fail to start | The `ubuntu-24.04-arm` runner is unavailable to your account. Set the `ARM64_RUNNER` variable to a label you do have (for example a larger runner), or check your plan's minutes for private repositories. |
+| A build job is waiting for approval | The `release` environment has required reviewers. Approve it on the run page, or remove the rule. |
+| The tests pass in CI but a tag was not created | `merge` runs only if every build job passed. Open the failed job: no tag moved, and nothing was published under a tag. Untagged digests left behind are harmless. |
+| `full` runs out of disk space | The full image is about 4 GB plus layers; hosted runners have limited free space. Re-run, or free space before the build. |
+| Windows test job fails in CI | It is informational. Read the log, fix or skip the test, then set `experimental: false` in `ci.yml`. |
+
+---
+
+## 5. Running from source and development
+
+Requires Docker with Compose v2 (or Podman) to run it, and Python 3.12 with
+[uv](https://docs.astral.sh/uv/) to develop it.
 
 ```bash
 docker compose build
@@ -71,12 +676,7 @@ docker compose down
 ```
 
 `scripts/start-mac.command` and `scripts/start-windows.bat` do the same and open the
-browser. Configuration lives in `.env` (copy it from `.env.example`); every setting is
-described in `docs/DESIGN.md` section 5.
-
-## Development
-
-Python 3.12 with [uv](https://docs.astral.sh/uv/).
+browser (and build the image if there is no bundled image file).
 
 ```bash
 uv sync                                                     # install dependencies
@@ -100,24 +700,25 @@ own.
 Release bundles (for someone without a build environment):
 
 ```bash
-scripts/make-release.sh windows    # release/docmd-<version>-windows-amd64.zip
-scripts/make-release.sh macos      # release/docmd-<version>-macos-arm64.zip
+scripts/make-release.sh windows          # release/docmd-<version>-windows-amd64.zip
+scripts/make-release.sh macos            # release/docmd-<version>-macos-arm64.zip
+scripts/make-release.sh windows full     # the full version
 ```
 
 Other scripts: `scripts/build-image.sh <platform> <variant>` builds one image,
-`scripts/export-image.sh <platform> <variant>` writes it to a tar file, and
-`scripts/smoke.ps1` is the PowerShell version of the smoke test.
+`scripts/export-image.sh <platform> <variant>` writes it to a tar file,
+`scripts/ci-image-test.sh <variant>` tests a built image, and `scripts/smoke.ps1` is the
+PowerShell version of the smoke test.
 
-## Privacy and security
+Design, API, security model and decisions are in `docs/DESIGN.md`; the phased plan, acceptance
+criteria and measured results are in `docs/PLAN.md`.
+
+## 6. Privacy and security
 
 - No outbound network calls at runtime. Fonts and all UI assets are served from the app itself.
 - Nothing is stored: each request uses a private temporary folder that is deleted afterwards.
 - The container runs as a non-root user with a read-only filesystem and no extra capabilities.
 - Document content is never logged. File names are logged only when `DOCMD_LOG_FILENAMES=true`.
-
-## More
-
-- `docs/DESIGN.md`: design, API, security model, decisions.
-- `docs/PLAN.md`: phased plan with acceptance criteria and measured results.
 - The fonts (Atkinson Hyperlegible Next and Mono) are licensed under the SIL Open Font
-  License; the licence text is in `src/docmd/static/fonts/`.
+  License; the licence text is in `src/docmd/static/fonts/`. The OCR and layout models in the
+  full image have their own licences, listed in `licenses/THIRD-PARTY-MODELS.md`.

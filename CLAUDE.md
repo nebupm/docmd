@@ -48,6 +48,8 @@ Privacy and security:
 - No CDN references in the UI; all assets are self-hosted under `src/docmd/static/`.
 - Keep the container non-root, read-only root filesystem, no volumes.
 
+CI/CD (DESIGN section 16, README section 4): `.github/workflows/ci.yml` runs lint, tests and a lite image smoke test; `cd.yml` builds, tests and publishes lite and full for linux/amd64 and linux/arm64 (there are no macOS or Windows images: Mac = arm64, Windows = amd64 via WSL 2). Before pushing, run what CI runs: `uv run ruff check . && uv run ruff format --check .`, `uv run pytest -q`, `scripts/ci-image-test.sh lite`. Registry details are GitHub variables and `release`-environment secrets, never in the repo. Do not weaken the guarantees `tests/test_workflows.py` checks (test before push, tags only after every build passed, no literal credentials, actions pinned).
+
 Gotchas learned the hard way (details in DESIGN and PLAN):
 - `lxml` is capped below 6.2 in `pyproject.toml`: 6.2.0 breaks MarkItDown's DOCX handling.
 - `torch`/`torchvision` come from the CPU-only index on Linux (both arm64 and amd64 default wheels pull CUDA). `tool.uv.sources` only applies to direct dependencies, which is why the `docling` extra lists them.
