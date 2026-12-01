@@ -146,7 +146,10 @@ docmd/
     ├── smoke.sh                 # Posts fixtures to a running instance
     ├── smoke.ps1                # Windows equivalent
     ├── build-image.sh           # Build for a given platform/variant
-    └── export-image.sh          # docker save → tar for transfer to Windows
+    ├── export-image.sh          # Image tar for transfer (buildx --output type=docker)
+    ├── make-release.sh          # Zip a release bundle (windows | macos)
+    ├── release-readme-windows.txt   # Plain-text README placed in the bundle
+    └── release-readme-macos.txt
 ```
 
 Static assets are loaded with `importlib.resources`, never by a hard-coded filesystem path, so the package works inside the container, from a source checkout, and in a future PyInstaller bundle.
@@ -494,14 +497,22 @@ Use only features supported by both Docker Compose v2 and `podman compose`, so W
 Three supported routes, in order of preference for this user base:
 
 1. **Build on the Windows laptop** from a source checkout: `docker compose build`. Native amd64, no registry, no emulation. Best when the Windows user (or you, remotely) can run one command.
-2. **Build on the M4 for amd64 and transfer a tar:** `docker buildx build --platform linux/amd64 --target lite -t docmd:lite --load .` then `docker save docmd:lite -o docmd-lite-amd64.tar`. On Windows, the launcher runs `docker load -i` if the image is missing. The amd64 build runs under emulation on the M4 (enable "Use Rosetta for x86_64/amd64 emulation" in Docker Desktop to speed it up); the "full" image is slow to build this way.
+2. **Build on the M4 for amd64 and transfer a tar:** `scripts/export-image.sh linux/amd64 lite` writes `release/docmd-lite-amd64.tar` using `docker buildx build --output type=docker,name=docmd:lite,dest=...`. That form is used instead of `--load` plus `docker save` so the local arm64 `docmd:lite` is never replaced, and the tar carries the tag compose expects. On Windows, the launcher runs `docker load -i` if the image is missing. `scripts/make-release.sh windows` wraps this into a zip. The amd64 build runs under emulation on the M4 (enable "Use Rosetta for x86_64/amd64 emulation" in Docker Desktop to speed it up); the "full" image is slow to build this way.
 3. **Push a multi-arch image to a private registry** with `docker buildx build --platform linux/amd64,linux/arm64 --push`. Most convenient long-term, but requires a registry. Optional.
 
 ---
 
 ## 12. Launchers for non-technical users
 
-Each launcher: checks that the container runtime is running (prints a plain-language message if not), creates `.env` from `.env.example` if missing, loads the image from a bundled tar if present and the image is absent, runs `docker compose up -d`, polls `/healthz` for up to 60 s, then opens the browser at `http://localhost:<port>`.
+Each launcher: checks that the container runtime is running (prints a plain-language message if not), creates `.env` from `.env.example` if missing, loads the image from a bundled tar if present and the image is absent, runs `docker compose up -d --no-build`, polls `/healthz` for up to 60 s, then opens the browser at `http://localhost:<port>` (the port and variant are read from `.env`).
+
+Behavior beyond the basics:
+- If the runtime is Docker Desktop and is not running, the launcher starts it and waits (up to about 2 minutes) before giving up with a plain message.
+- If docmd is already running, the launcher just opens the browser.
+- Image sources, in order: already present; a bundled `docmd-<variant>-*.tar`; build from source if a `Dockerfile` is present; otherwise a plain error. `--no-build` makes a missing image fail clearly instead of attempting a build in a bundle that has no Dockerfile.
+- A port conflict is not pre-checked (a check would misfire when docmd's own container holds the port). If `up` fails, the message says another program may be using the port and to change `DOCMD_PORT` in `.env`.
+- `DOCMD_NO_BROWSER=1` skips opening the browser, for testing.
+- Error paths wait for a key press so a double-clicked window does not vanish before the message can be read.
 
 - `scripts/start-mac.command` / `stop-mac.command`: committed with the executable bit set.
 - `scripts/start-windows.bat` / `stop-windows.bat`: plain batch, no PowerShell, which sidesteps execution-policy restrictions on managed laptops.
@@ -510,7 +521,7 @@ Each launcher: checks that the container runtime is running (prints a plain-lang
 
 > **Windows/amd64 note:** Batch files must use CRLF (11.3), must `cd /d "%~dp0\.."` so they work when double-clicked from Explorer, and should detect the runtime with `docker info >nul 2>&1`. Use `start "" http://localhost:%PORT%` to open the browser.
 
-A **release bundle** for a non-technical Windows user is a zip containing `compose.yaml`, `.env.example`, the `scripts/` launchers, and `docmd-lite-amd64.tar`. They install Docker Desktop once, unzip, and double-click `start-windows.bat`.
+A **release bundle** for a non-technical Windows user is a zip containing `compose.yaml`, `.env.example`, the `scripts/` launchers, `docmd-lite-amd64.tar`, a plain-text `README.txt`, and top-level `Start docmd.bat` / `Stop docmd.bat` shortcuts that call the launchers. They install Docker Desktop once, unzip, and double-click `Start docmd`. The macOS bundle is the same with `.command` files and an arm64 tar. `scripts/make-release.sh <windows|macos>` builds them into `release/` (git-ignored); it converts the batch files to CRLF explicitly, because a working tree on macOS or Linux may hold LF.
 
 ---
 
@@ -550,18 +561,18 @@ Fixtures are small, generated by `tests/make_fixtures.py` (python-docx, python-p
 
 ## Appendix A: Windows/amd64 portability checklist
 
-- [ ] `uv.lock` resolves for macOS arm64, Linux arm64, Linux amd64, and Windows amd64.
-- [ ] No direct `uvloop` import; `uvicorn[standard]` markers handle Windows.
-- [ ] Temp paths via `tempfile`, all paths via `pathlib`; no literal `/tmp`.
-- [ ] Worker spawned with `sys.executable`; argument lists only, never a shell.
-- [ ] `resource.setrlimit` guarded by a Linux platform check.
-- [ ] Pandoc detected via `shutil.which` (works with `pandoc.exe`).
-- [ ] Output filenames valid on Windows (reserved names, forbidden chars, length).
-- [ ] Dockerfile downloads keyed on `TARGETARCH`.
-- [ ] `torch` from the CPU index on Linux (avoids CUDA wheels on amd64).
-- [ ] `.gitattributes` enforces LF for scripts/Dockerfile, CRLF for `.bat`/`.ps1`.
-- [ ] Batch launchers use `%~dp0`, no PowerShell dependency.
-- [ ] Compose features compatible with Docker Desktop and Podman; no bind mounts.
-- [ ] WSL2 memory documented for the full image.
-- [ ] Firewall implications documented for LAN mode.
-- [ ] amd64 image smoke-tested (emulated on M4 and native on Windows).
+- [x] `uv.lock` resolves for macOS arm64, Linux arm64, Linux amd64, and Windows amd64. (A dry-run install of all 53 locked runtime dependencies with `--only-binary` succeeds for Windows amd64, Linux x86-64 and Linux aarch64.)
+- [x] No direct `uvloop` import; `uvicorn[standard]` markers handle Windows.
+- [x] Temp paths via `tempfile`, all paths via `pathlib`; no literal `/tmp`.
+- [x] Worker spawned with `sys.executable`; argument lists only, never a shell.
+- [x] `resource.setrlimit` guarded by a Linux platform check (and off by default, see 7.2).
+- [x] Pandoc detected via `shutil.which` (works with `pandoc.exe`).
+- [x] Output filenames valid on Windows (reserved names, forbidden chars, length).
+- [x] Dockerfile downloads keyed on `TARGETARCH`. (The amd64 image contains an x86-64 Pandoc binary.)
+- [ ] `torch` from the CPU index on Linux (avoids CUDA wheels on amd64). Pending Phase 6; the lite images contain no `torch` and no `nvidia-*` packages.
+- [x] `.gitattributes` enforces LF for scripts/Dockerfile, CRLF for `.bat`/`.ps1`. (`tests/test_scripts.py` checks the resolved attributes.)
+- [ ] Batch launchers use `%~dp0`, no PowerShell dependency. Written and statically checked; waiting for a run on Windows.
+- [ ] Compose features compatible with Docker Desktop and Podman; no bind mounts. No bind mounts or volumes (verified). Docker Desktop on macOS verified; Docker Desktop on Windows and Podman not yet tried.
+- [x] WSL2 memory documented for the full image (README troubleshooting).
+- [x] Firewall implications documented for LAN mode (README and bundle README).
+- [ ] amd64 image smoke-tested (emulated on M4 and native on Windows). Emulated on the M4: done, 20 of 20. Native Windows: pending.

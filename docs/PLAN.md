@@ -226,11 +226,36 @@ powershell -ExecutionPolicy Bypass -File scripts\smoke.ps1
 Then test the release bundle path separately on a clean machine: install Docker Desktop, unzip, double-click `start-windows.bat`.
 
 Acceptance:
-- [ ] amd64 image passes the smoke test under emulation on the M4.
+- [x] amd64 image passes the smoke test under emulation on the M4.
 - [ ] amd64 image passes the smoke test natively on Windows 11.
 - [ ] `start-windows.bat` works when double-clicked from Explorer, including when the image must be loaded from the tar.
 - [ ] Downloaded `.md` and `.zip` files open correctly on Windows (Unicode names intact, readable in Notepad).
 - [ ] Every item in DESIGN Appendix A ticked.
+
+Progress notes:
+- Done on the M4: `scripts/build-image.sh`, `export-image.sh`, `make-release.sh`, `smoke.ps1`, the four launchers, the bundle READMEs, and the end-user `README.md`. The amd64 image builds in about 24 s, contains an x86-64 Pandoc binary, imports `onnxruntime` and `magika`, has no `nvidia-*` packages, and passes `smoke.sh` 20 of 20 under emulation.
+- Launchers on macOS were run for real: start, start again ("already running"), stop, a port conflict (plain message, exit 1), and the full release-bundle path (local image deleted, then the bundle's `Start docmd.command` loaded the tar, created `.env`, started and reached ready; smoke 20 of 20). The Windows bundle's amd64 tar was also loaded and run under compose on the M4 (smoke 20 of 20).
+- Not executable here: the `.bat` files and `smoke.ps1` (no Windows or PowerShell on the Mac). `tests/test_scripts.py` checks them statically (ASCII only, every `goto` target exists, documented patterns, line-ending rules), which is a safety net, not a substitute for the checklist below.
+- Changed from the plan: no port-in-use pre-check in the launchers (it would misfire on docmd's own container); the failure path gives a hint instead. Windows bundles also ship top-level `Start docmd.bat` and `Stop docmd.bat` so users do not have to open the `scripts` folder.
+
+Windows 11 verification checklist (for whoever has the laptop; report any step that differs, with the exact message):
+
+*A. From a source checkout (needs git and Docker Desktop)*
+1. `git clone <repo>` and `cd docmd`. Check that `scripts\start-windows.bat` still has CRLF line endings (it should after checkout).
+2. `docker compose build`, then `docker compose up -d`. `docker compose ps` should show `healthy`.
+3. `powershell -ExecutionPolicy Bypass -File scripts\smoke.ps1`. Every line should say PASS. This is the first time `smoke.ps1` runs anywhere, so syntax or quoting problems are possible; send any error text.
+4. Open `http://localhost:8080`, drop everything from `tests\fixtures`, download a `.md` and "Download all as .zip". Check that `文書-тест.md` keeps its name, the zip opens in Explorer, and a `.md` is readable in Notepad.
+5. `docker compose down`.
+
+*B. Release bundle on a clean setup (Docker Desktop installed; no repo, no docmd image)*
+1. Copy `docmd-0.1.0-windows-amd64.zip` over, right-click, Extract All.
+2. Double-click `Start docmd` in Explorer. Note whether SmartScreen appears (More info, then Run anyway). Expect "Loading docmd..." once, then the browser opens at `http://localhost:8080`.
+3. Double-click `Start docmd` again: it should say docmd is already running and open the browser.
+4. Double-click `Stop docmd`: it should stop and the window should close by itself.
+5. Quit Docker Desktop completely, then double-click `Start docmd`: it should start Docker Desktop and wait, or show the plain "Docker is not running" message.
+6. Open `.env` in Notepad, set `DOCMD_PORT=8081`, start again: the browser should open on port 8081.
+7. Check that no Windows Defender Firewall prompt appeared in the default (localhost-only) setup.
+8. Record the time of the first conversion and, if possible, the number of CPU cores and the RAM given to WSL 2 (relevant to the memory-cap discussion in Phase 4).
 
 ---
 
