@@ -35,6 +35,8 @@
 
   --grid: color-mix(in srgb, var(--blueprint) 7%, transparent);
   --tint: color-mix(in srgb, var(--blueprint) 9%, var(--paper));
+  --thumb: color-mix(in srgb, var(--graphite) 55%, transparent);
+  --thumb-hover: color-mix(in srgb, var(--graphite) 80%, transparent);
 
   --font-ui: "Atkinson Hyperlegible Next", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: "Atkinson Hyperlegible Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
@@ -75,11 +77,6 @@ body {
   line-height: 1.5;
 }
 
-.page {
-  max-width: 880px;
-  padding: 1.5rem clamp(1rem, 4vw, 3rem) 4rem;
-}
-
 :focus-visible {
   outline: 3px solid var(--blueprint);
   outline-offset: 2px;
@@ -97,15 +94,30 @@ body {
   border: 0;
 }
 
-/* Header ------------------------------------------------------------- */
+/* Page frame ----------------------------------------------------------------
+   The page fills the window and does not scroll. Each pane scrolls on its own.
+   For that to work every box from here down to the scrolling element needs a bounded
+   height, which is why .panes has one row of exactly the remaining space and every
+   flex or grid child that holds a scroller has min-height: 0. */
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  max-width: 1500px;
+  margin: 0 auto;
+  padding: 1rem clamp(1rem, 3vw, 2rem) 1.25rem;
+}
 
 .bar {
+  flex: none;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem 1.5rem;
-  margin-bottom: 2rem;
+  gap: 0.5rem 1.5rem;
+  margin-bottom: 0.9rem;
 }
 
 .brand {
@@ -132,12 +144,49 @@ body {
   min-height: 2.5rem;
 }
 
-/* Drop zone: the one bold element ------------------------------------- */
+.panes {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(20rem, 5fr) 7fr;
+  grid-template-rows: minmax(0, 1fr);
+  gap: 1.25rem;
+}
+
+.pane {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.pane-files {
+  container: files / inline-size;
+}
+
+/* A header row at the top of each pane: the actions for that pane stay in view. */
+.pane-head {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--rule);
+}
+
+/* Drop zone: the one bold element ------------------------------------------ */
 
 .drop {
+  flex: none;
+  margin: 0.75rem;
   border: 2px dashed var(--blueprint);
   border-radius: 6px;
-  padding: clamp(2.25rem, 9vw, 4.5rem) 1.5rem;
+  padding: clamp(0.9rem, 3vh, 1.75rem) 1rem;
   background:
     linear-gradient(var(--grid) 1px, transparent 1px) 0 0 / 24px 24px,
     linear-gradient(90deg, var(--grid) 1px, transparent 1px) 0 0 / 24px 24px,
@@ -152,8 +201,8 @@ body {
 }
 
 .drop-title {
-  margin: 0 0 0.35rem;
-  font-size: 1.25rem;
+  margin: 0 0 0.25rem;
+  font-size: 1.1rem;
   font-weight: 700;
 }
 
@@ -168,10 +217,11 @@ body {
   color: var(--graphite);
 }
 
-/* Notices ------------------------------------------------------------- */
+/* Notices ------------------------------------------------------------------- */
 
 .notice {
-  margin: 0 0 1rem;
+  flex: none;
+  margin: 0 0 0.9rem;
   padding: 0.6rem 0.9rem;
   border: 1px solid var(--rule);
   border-left: 4px solid var(--graphite);
@@ -182,13 +232,56 @@ body {
   border-left-color: var(--error);
 }
 
-/* File rows ----------------------------------------------------------- */
+/* Scrolling areas ----------------------------------------------------------
+   macOS hides overlay scroll bars until you scroll, which makes it hard to tell that
+   more content is there. Styling the WebKit scroll bar makes Chrome and Safari draw a
+   permanent one. Firefox gets the standard properties instead (setting those in Chrome
+   would switch the custom bar off, so they are only used where it is unsupported). */
+
+.scroll {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.scroll::-webkit-scrollbar {
+  width: 14px;
+  height: 14px;
+}
+.scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.scroll::-webkit-scrollbar-thumb {
+  background: var(--thumb);
+  border: 3px solid var(--paper);
+  border-radius: 8px;
+}
+.scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--thumb-hover);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .scroll {
+    scrollbar-width: thin;
+    scrollbar-color: var(--thumb) transparent;
+  }
+}
+
+/* File rows ----------------------------------------------------------------- */
 
 .files {
+  flex: 1 1 auto;
+  min-height: 0;
   list-style: none;
-  margin: 1.5rem 0 0;
+  margin: 0;
   padding: 0;
   border-top: 1px solid var(--rule);
+}
+
+.files:empty::before {
+  content: "No files yet. Converted files appear here.";
+  display: block;
+  padding: 1rem 0.75rem;
+  color: var(--graphite);
 }
 
 .file {
@@ -196,8 +289,13 @@ body {
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 0.25rem 1rem;
   align-items: start;
-  padding: 0.85rem 0;
+  padding: 0.75rem 0.75rem 0.75rem 1rem;
   border-bottom: 1px solid var(--rule);
+}
+
+.file.is-selected {
+  background: var(--tint);
+  box-shadow: inset 4px 0 0 var(--blueprint);
 }
 
 .file-name {
@@ -271,7 +369,20 @@ body {
   }
 }
 
-/* Buttons ------------------------------------------------------------- */
+/* When the files pane is narrow the Preview and Download buttons move below the name. */
+@container files (max-width: 26rem) {
+  .file {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .file-actions {
+    grid-column: 1;
+    grid-row: auto;
+    align-self: start;
+    margin-left: -0.5rem;
+  }
+}
+
+/* Buttons ------------------------------------------------------------------- */
 
 .button {
   font: inherit;
@@ -305,31 +416,7 @@ body {
   cursor: not-allowed;
 }
 
-.actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem 1rem;
-  margin-top: 1.25rem;
-}
-
-/* Preview ------------------------------------------------------------- */
-
-.preview {
-  margin-top: 2rem;
-  padding-top: 1rem;
-  border-top: 1px solid var(--rule);
-}
-
-.preview-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem 1rem;
-  margin-bottom: 0.75rem;
-}
+/* Preview ------------------------------------------------------------------- */
 
 .preview-name {
   margin: 0;
@@ -339,17 +426,15 @@ body {
 }
 
 .preview-text {
+  flex: 1 1 auto;
+  min-height: 0;
   margin: 0;
   padding: 1rem;
-  max-height: 32rem;
-  overflow: auto;
   font-family: var(--font-mono);
   font-size: 0.9rem;
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  border: 1px solid var(--rule);
-  border-radius: 4px;
   background: var(--paper);
 }
 
@@ -359,25 +444,50 @@ body {
   font-family: var(--font-ui);
 }
 
+.pane-preview.is-idle .preview-name {
+  color: var(--graphite);
+}
+
+.pane-preview.is-idle .preview-text:empty::before {
+  content: "Select a converted file to preview its Markdown here.";
+}
+
 .offscreen {
   position: fixed;
   top: -1000px;
   left: -1000px;
 }
 
-/* Small screens ------------------------------------------------------- */
+/* Narrow or short windows: the panes stack and the page scrolls ----------------
+   Each pane keeps its own height limit and scroll bar, and the toolbar is still the
+   first thing in the files pane. */
+
+@media (max-width: 800px), (max-height: 520px) {
+  .app {
+    height: auto;
+    min-height: 100vh;
+    min-height: 100dvh;
+  }
+  .panes {
+    flex: none;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
+  }
+  .files {
+    flex: none;
+    max-height: 45vh;
+  }
+  .pane-preview {
+    min-height: 14rem;
+  }
+  .preview-text {
+    flex: none;
+    max-height: 60vh;
+  }
+}
 
 @media (max-width: 480px) {
-  .file {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .file-actions {
-    grid-column: 1;
-    grid-row: auto;
-    align-self: start;
-    margin-left: -0.5rem;
-  }
-  .actions {
+  .pane-head {
     flex-direction: column;
     align-items: stretch;
   }

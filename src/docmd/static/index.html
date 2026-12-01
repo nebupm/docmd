@@ -9,7 +9,7 @@
   <script src="/static/app.js" defer></script>
 </head>
 <body>
-  <div class="page">
+  <div class="app">
     <header class="bar">
       <h1 class="brand">docmd</h1>
       <div class="engine">
@@ -20,32 +20,36 @@
       </div>
     </header>
 
-    <main>
-      <noscript>
-        <p class="notice is-error">docmd needs JavaScript. Turn it on for this page, then reload.</p>
-      </noscript>
+    <noscript>
+      <p class="notice is-error">docmd needs JavaScript. Turn it on for this page, then reload.</p>
+    </noscript>
 
-      <p id="notice" class="notice is-error" hidden></p>
+    <p id="notice" class="notice is-error" hidden></p>
 
-      <div id="drop" class="drop" role="button" tabindex="0" aria-describedby="drop-hint">
-        <p class="drop-title">Drop documents here, or <span class="drop-link">choose files</span></p>
-        <p id="drop-hint" class="drop-hint">PDF, Word, PowerPoint, Excel, HTML, CSV</p>
-        <input id="file-input" class="visually-hidden" type="file" multiple tabindex="-1" aria-hidden="true">
-      </div>
+    <main class="panes">
+      <section class="pane pane-files" aria-labelledby="files-title">
+        <h2 id="files-title" class="visually-hidden">Files</h2>
 
-      <ul id="files" class="files" aria-label="Files" hidden></ul>
-
-      <div id="actions" class="actions" hidden>
-        <button id="download-all" class="button" type="button" disabled>Download all as .zip</button>
-        <button id="clear" class="button quiet" type="button">Clear list</button>
-      </div>
-
-      <section id="preview" class="preview" aria-labelledby="preview-name" hidden>
-        <div class="preview-head">
-          <h2 id="preview-name" class="preview-name"></h2>
-          <button id="copy" class="button quiet" type="button">Copy Markdown</button>
+        <div class="pane-head toolbar" role="toolbar" aria-label="File actions">
+          <button id="download-all" class="button" type="button" disabled>Download all as .zip</button>
+          <button id="clear" class="button quiet" type="button" disabled>Clear list</button>
         </div>
-        <pre id="preview-text" class="preview-text" tabindex="0"></pre>
+
+        <div id="drop" class="drop" role="button" tabindex="0" aria-describedby="drop-hint">
+          <p class="drop-title">Drop documents here, or <span class="drop-link">choose files</span></p>
+          <p id="drop-hint" class="drop-hint">PDF, Word, PowerPoint, Excel, HTML, CSV</p>
+          <input id="file-input" class="visually-hidden" type="file" multiple tabindex="-1" aria-hidden="true">
+        </div>
+
+        <ul id="files" class="files scroll" aria-label="Files"></ul>
+      </section>
+
+      <section id="preview" class="pane pane-preview is-idle" aria-labelledby="preview-name">
+        <div class="pane-head">
+          <h2 id="preview-name" class="preview-name">Preview</h2>
+          <button id="copy" class="button quiet" type="button" disabled>Copy Markdown</button>
+        </div>
+        <pre id="preview-text" class="preview-text scroll" tabindex="0"></pre>
       </section>
     </main>
 

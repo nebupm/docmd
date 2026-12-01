@@ -234,3 +234,111 @@ def test_no_text_hint_depends_on_whether_the_image_can_do_ocr() -> None:
 def test_errors_show_the_request_id_as_a_reference() -> None:
     assert 'headers.get("X-Request-Id")' in JS
     assert "Reference:" in JS  # shown so a user can quote it when reporting a problem
+
+
+# --- two-pane layout (files on the left, preview on the right) ---------------------------
+
+
+def css_block(selector: str) -> str:
+    """The declarations of a top-level rule (not one nested inside an @media block)."""
+    match = re.search(rf"(?m)^{re.escape(selector)}\s*\{{([^}}]*)\}}", CSS)
+    assert match, f"no top-level rule for {selector}"
+    return match.group(1)
+
+
+def test_page_has_a_files_pane_and_a_preview_pane() -> None:
+    assert re.search(r'<main class="panes">', HTML)
+    assert re.search(r'<section class="pane pane-files" aria-labelledby="files-title">', HTML)
+    assert re.search(
+        r'<section id="preview" class="pane pane-preview[^"]*" aria-labelledby="preview-name">',
+        HTML,
+    )
+    assert 'id="files-title"' in HTML  # the files pane is named for screen readers
+    assert HTML.index("pane-files") < HTML.index("pane-preview")  # files left, preview right
+
+
+def test_the_action_buttons_are_at_the_top_of_the_files_pane() -> None:
+    order = [
+        HTML.index(marker)
+        for marker in ('id="download-all"', 'id="clear"', 'id="drop"', 'id="files"')
+    ]
+    assert order == sorted(order), "toolbar must come before the drop zone and the file list"
+    assert re.search(r'role="toolbar" aria-label="File actions"', HTML)
+
+
+def test_the_buttons_are_disabled_not_hidden_so_the_toolbar_never_moves() -> None:
+    for button_id in ("download-all", "clear", "copy"):
+        tag = re.search(rf'<button id="{button_id}"[^>]*>', HTML).group(0)
+        assert " disabled" in tag and " hidden" not in tag, tag
+    assert "els.clear.disabled" in JS and "els.downloadAll.disabled" in JS
+    assert "els.copy.disabled" in JS
+    assert (
+        "els.actions" not in JS and "els.list.hidden" not in JS and "els.preview.hidden" not in JS
+    )
+
+
+def test_both_panes_scroll_on_their_own_inside_a_bounded_layout() -> None:
+    # Every box from the window down to the scrolling element needs a bounded height,
+    # otherwise the content grows the page and the toolbar scrolls away again.
+    assert "100dvh" in css_block(".app") and "flex-direction: column" in css_block(".app")
+    assert "min-height: 0" in css_block(".panes")
+    assert "grid-template-rows: minmax(0, 1fr)" in css_block(".panes")
+    pane = css_block(".pane")
+    assert "min-height: 0" in pane and "overflow: hidden" in pane
+    assert "overflow-y: auto" in css_block(".scroll")
+    assert "min-height: 0" in css_block(".files") and "flex: 1 1 auto" in css_block(".files")
+    assert "min-height: 0" in css_block(".preview-text") and "flex: 1 1 auto" in css_block(
+        ".preview-text"
+    )
+    for element in (
+        '<ul id="files" class="files scroll"',
+        '<pre id="preview-text" class="preview-text scroll"',
+    ):
+        assert element in HTML, element
+
+
+def test_scroll_bars_are_always_drawn_on_macos() -> None:
+    # macOS hides overlay scroll bars until you scroll. A styled WebKit scroll bar is drawn
+    # permanently in Chrome and Safari; the standard properties would switch it off in Chrome,
+    # so they may only appear inside the @supports block for browsers without it.
+    assert ".scroll::-webkit-scrollbar {" in CSS and ".scroll::-webkit-scrollbar-thumb {" in CSS
+    before, _, after = CSS.partition("@supports not selector(::-webkit-scrollbar)")
+    assert after, "missing the fallback for browsers without ::-webkit-scrollbar"
+    assert "scrollbar-width" not in before and "scrollbar-color" not in before
+    assert "scrollbar-width" in after
+
+
+def test_empty_panes_say_what_to_do() -> None:
+    assert re.search(r"\.files:empty::before\s*\{\s*content: \"No files yet", CSS)
+    assert re.search(
+        r"\.pane-preview\.is-idle \.preview-text:empty::before"
+        r"\s*\{\s*content: \"Select a converted file",
+        CSS,
+    )
+    assert 'class="pane pane-preview is-idle"' in HTML  # idle until a file is selected
+    assert (
+        'els.preview.classList.remove("is-idle")' in JS
+        and 'els.preview.classList.add("is-idle")' in JS
+    )
+
+
+def test_the_previewed_row_is_highlighted_and_a_new_file_starts_at_the_top() -> None:
+    assert ".file.is-selected {" in CSS
+    assert 'row.classList.toggle("is-selected", state.selectedId === item.id)' in JS
+    assert "els.previewText.scrollTop = 0" in JS
+
+
+def test_narrow_or_short_windows_stack_the_panes() -> None:
+    match = re.search(
+        r"@media \(max-width: 800px\), \(max-height: 520px\) \{(.*?)\n\}\n", CSS, re.DOTALL
+    )
+    assert match, "missing the stacked layout for narrow or short windows"
+    block = match.group(1)
+    assert "grid-template-columns: minmax(0, 1fr)" in block
+    assert "height: auto" in block  # the page scrolls instead of the panes
+    assert "max-height: 45vh" in block  # the list keeps its own scroll bar
+
+
+def test_file_rows_adapt_to_the_width_of_the_files_pane() -> None:
+    assert "container: files / inline-size" in css_block(".pane-files")
+    assert "@container files (max-width: 26rem)" in CSS

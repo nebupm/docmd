@@ -364,31 +364,31 @@ No document content is ever logged. Filenames are omitted unless `DOCMD_LOG_FILE
 
 ### 10.2 Layout
 
-Single page, left-aligned, max content width ~880 px.
+Two panes side by side that fill the window. The page itself does not scroll on a normal screen; each pane scrolls on its own, so the actions never move out of reach. Content width is capped at about 1500 px.
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│ docmd                                    Engine  [ Auto ▾ ] │
-│                                                             │
-│ ┌─────────────────────────────────────────────────────────┐ │
-│ │  Drop documents here, or choose files                   │ │
-│ │  PDF, Word, PowerPoint, Excel, HTML, CSV · up to 50 MB  │ │
-│ └─────────────────────────────────────────────────────────┘ │
-│                                                             │
-│  report.pdf      Converted in 2.1 s     Preview  Download   │
-│  deck.pptx       Converting…                                │
-│  notes.doc       .doc isn't supported. Save it as .docx     │
-│                  in Word, then try again.                   │
-│                                                             │
-│  [ Download all as .zip ]                    Clear list     │
-│ ─────────────────────────────────────────────────────────── │
-│  report.md                                   Copy Markdown  │
-│ ┌─────────────────────────────────────────────────────────┐ │
-│ │ # Quarterly report                                      │ │
-│ │ ...                                                     │ │
-│ └─────────────────────────────────────────────────────────┘ │
-└─────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ docmd                                                    Engine  [ Auto ▾ ] │
+│ ┌───────────────────────────────────┐ ┌───────────────────────────────────┐ │
+│ │ [Download all as .zip] Clear list │ │ report.md              Copy Markdown│ │
+│ │ ┌┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┐│ │───────────────────────────────────│ │
+│ │ ┊ Drop documents here, or choose  ┊│ │ # Quarterly report                ▲│ │
+│ │ ┊ PDF, Word, ... · up to 50 MB    ┊│ │                                   █│ │
+│ │ └┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┘│ │ Revenue grew steadily ...         █│ │
+│ │ ▌report.pdf   Converted in 2.1 s ▲│ │ ...                                │ │
+│ │ ▌             Preview  Download  █│ │                                   ▼│ │
+│ │  deck.pptx    Converting…         ▼│ │                                    │ │
+│ │  notes.doc    .doc isn't supported.│ │                                    │ │
+│ └───────────────────────────────────┘ └───────────────────────────────────┘ │
+└─────────────────────────────────────────────────────────────────────────────┘
 ```
+
+- **Left pane, "Files":** a toolbar with **Download all as .zip** and **Clear list** at the top, then a compact drop zone, then the file list. Only the list scrolls, so the toolbar and drop zone stay in view however many files are loaded. The row being previewed is highlighted.
+- **Right pane, "Preview":** the file name and **Copy Markdown** are fixed at the top; only the Markdown scrolls. Choosing another file shows it from its top.
+- **Always present:** both panes and the toolbar are on screen from the start so nothing jumps when the first file arrives. The buttons are disabled (not hidden) while there is nothing for them to act on, and each pane shows a short hint ("No files yet. Converted files appear here.", "Select a converted file to preview its Markdown here.").
+- **Scroll bars are always visible.** macOS hides overlay scroll bars until you scroll, which hides the fact that there is more to see. The scroll areas use a styled WebKit scroll bar, which Chrome and Safari draw permanently. The standard `scrollbar-width` and `scrollbar-color` properties are used only where that is unsupported (Firefox), because setting them in Chrome switches the styled bar off.
+- **Bounded heights.** Scrolling inside a pane only works if every box from the window down to the scroller has a bounded height: the app is `100dvh` and a flex column, the panes grid has one row of exactly the remaining space (`minmax(0, 1fr)`), and every flex or grid child that holds a scroller has `min-height: 0`. Without that, the content makes the page taller and the toolbar scrolls away again.
+- **Narrow or short windows** (under 800 px wide or 520 px tall): the panes stack, the files pane first with its toolbar at the top, the page scrolls, and each pane keeps its own height limit and scroll bar. In a files pane narrower than 26 rem (a container query) each row's Preview and Download buttons move below the file name. It stays usable at 360 px with no horizontal scrolling.
 
 Behavior: files are converted one request per file (sequentially from the client) so each row shows its own status. Results are kept in memory in the page; "Download all as .zip" sends them to `/api/bundle`. The preview shows raw Markdown in v1; a rendered toggle is a later enhancement.
 

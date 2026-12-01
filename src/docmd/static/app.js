@@ -49,7 +49,6 @@
     input: $("file-input"),
     engine: $("engine"),
     list: $("files"),
-    actions: $("actions"),
     downloadAll: $("download-all"),
     clear: $("clear"),
     preview: $("preview"),
@@ -241,6 +240,7 @@
   function renderRow(item) {
     const { row, status, actions, preview, progress } = item.nodes;
     row.classList.remove("is-done", "is-warn", "is-error");
+    row.classList.toggle("is-selected", state.selectedId === item.id);
 
     const finished = item.status === "done";
     actions.hidden = !finished;
@@ -274,10 +274,10 @@
     preview.setAttribute("aria-pressed", String(state.selectedId === item.id));
   }
 
+  // The toolbar is always on screen, so nothing jumps when the first file arrives. Its
+  // buttons are disabled, not hidden, while there is nothing for them to act on.
   function renderChrome() {
-    const any = state.items.length > 0;
-    els.list.hidden = !any;
-    els.actions.hidden = !any;
+    els.clear.disabled = state.items.length === 0;
     els.downloadAll.disabled = !state.items.some((item) => item.status === "done");
   }
 
@@ -372,7 +372,9 @@
     state.selectedId = id;
     els.previewName.textContent = item.outName;
     els.previewText.textContent = item.markdown;
-    els.preview.hidden = false;
+    els.previewText.scrollTop = 0; // a new file starts at its top, not where the last one was left
+    els.preview.classList.remove("is-idle");
+    els.copy.disabled = false;
     resetCopyButton();
     state.items.forEach(renderRow);
   }
@@ -453,8 +455,10 @@
     state.items = [];
     state.selectedId = null;
     els.list.replaceChildren();
-    els.preview.hidden = true;
+    els.previewName.textContent = "Preview";
     els.previewText.textContent = "";
+    els.preview.classList.add("is-idle");
+    els.copy.disabled = true;
     resetCopyButton();
     showNotice("");
     renderChrome();
