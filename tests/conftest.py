@@ -65,10 +65,15 @@ os._exit(3)
 os.kill(os.getpid(), 9)
 """,
     "tracked": """
+# DOCMD_TEST_LOG is a directory. Each event is its own file, named <time>-<pid>-<event>, so
+# no two processes ever write the same file. (Appending to one shared file can lose a write
+# when several processes do it at once, which Windows did.) perf_counter_ns is a clock shared
+# by all processes on the machine, so the names sort into the true order of events.
 log = os.environ["DOCMD_TEST_LOG"]
+os.makedirs(log, exist_ok=True)
 def mark(word):
-    with open(log, "a") as f:
-        f.write(word + "\\n")
+    name = f"{time.perf_counter_ns()}-{os.getpid()}-{word}"
+    open(os.path.join(log, name), "w").close()
 mark("start")
 time.sleep(0.4)
 mark("end")

@@ -15,8 +15,13 @@ from fastapi.testclient import TestClient
 
 from docmd import api
 from docmd.config import Settings
+from docmd.engines.pandoc_engine import PandocEngine
 from docmd.main import create_app
 from docmd.runner import Runner
+
+# Pandoc is optional. Tests that expect it to do the conversion skip when it is not installed
+# (with it missing, asking for the pandoc engine correctly gives "engine_unavailable").
+needs_pandoc = pytest.mark.skipif(not PandocEngine().is_available(), reason="pandoc not installed")
 
 
 def make_client(**settings: object) -> TestClient:
@@ -108,6 +113,7 @@ def test_empty_document_succeeds_with_warning_count(client: TestClient, fixtures
     assert r.headers["x-docmd-warnings"] == "1"
 
 
+@needs_pandoc
 def test_pandoc_selected_explicitly(client: TestClient, fixtures: Path) -> None:
     r = client.post(
         "/api/convert", files={"file": upload(fixtures, "sample.odt")}, data={"engine": "auto"}
@@ -134,6 +140,7 @@ def test_renamed_file_message(client: TestClient, fixtures: Path) -> None:
     assert err["message"] == "This file doesn't look like a real PDF. It may be damaged or renamed."
 
 
+@needs_pandoc
 def test_explicit_engine_that_cannot_read_the_type(client: TestClient, fixtures: Path) -> None:
     assert_error(
         client.post(

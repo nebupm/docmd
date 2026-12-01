@@ -212,6 +212,7 @@ def test_unknown_extension_rejected() -> None:
     assert exc.value.code is ErrorCode.UNSUPPORTED_TYPE
 
 
+@needs_pandoc
 def test_explicit_engine_must_support_type() -> None:
     with pytest.raises(DocmdError) as exc:
         Registry().resolve(".csv", "pandoc")

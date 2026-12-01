@@ -156,31 +156,25 @@ def test_three_simultaneous_batches_with_contention_do_not_crash_or_leak(
 
 
 def test_a_flood_of_single_requests_is_answered_with_success_or_a_clean_503(
-    fake_worker: Callable, fixtures: Path
+    fake_worker: Callable, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("DOCMD_TEST_LOG", str(tmp_path / "events"))  # the fake worker records here
     settings = Settings(max_concurrent=2)
     runner = Runner(settings, command=fake_worker("tracked"), acquire_timeout_s=0.2)
-    import os
+    with TestClient(create_app(settings, runner=runner)) as c:
 
-    os.environ["DOCMD_TEST_LOG"] = str(fixtures.parent / "_flood.log")  # read by the fake worker
-    try:
-        with TestClient(create_app(settings, runner=runner)) as c:
+        def one(i: int):
+            return c.post("/api/convert", files={"file": (f"f{i}.txt", b"x")})
 
-            def one(i: int):
-                return c.post("/api/convert", files={"file": (f"f{i}.txt", b"x")})
-
-            with ThreadPoolExecutor(12) as pool:
-                responses = list(pool.map(one, range(12)))
-            statuses = [r.status_code for r in responses]
-            assert set(statuses) <= {200, 503}
-            assert 200 in statuses and 503 in statuses
-            for r in responses:
-                if r.status_code == 503:
-                    assert r.json()["error"]["code"] == "busy" and r.headers["retry-after"]
-            assert c.get("/healthz").status_code == 200
-    finally:
-        os.environ.pop("DOCMD_TEST_LOG", None)
-        (fixtures.parent / "_flood.log").unlink(missing_ok=True)
+        with ThreadPoolExecutor(12) as pool:
+            responses = list(pool.map(one, range(12)))
+        statuses = [r.status_code for r in responses]
+        assert set(statuses) <= {200, 503}
+        assert 200 in statuses and 503 in statuses
+        for r in responses:
+            if r.status_code == 503:
+                assert r.json()["error"]["code"] == "busy" and r.headers["retry-after"]
+        assert c.get("/healthz").status_code == 200
 
 
 # --- the shipped settings file ------------------------------------------------------------

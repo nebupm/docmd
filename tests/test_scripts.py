@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -92,6 +93,11 @@ def test_shell_scripts_are_executable_with_a_shebang(name: str) -> None:
     assert b"\r" not in path.read_bytes(), "shell scripts must use LF endings"
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="`bash` on Windows is normally the WSL stub, which only prints an error. These "
+    "scripts are for macOS and Linux, and the Linux lint job runs shellcheck over all of them.",
+)
 @pytest.mark.skipif(shutil.which("bash") is None, reason="bash not available")
 @pytest.mark.parametrize("name", SHELL_SCRIPTS)
 def test_shell_scripts_parse(name: str) -> None:

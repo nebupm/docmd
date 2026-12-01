@@ -85,9 +85,25 @@ jobs:
           enable-cache: true
 
       # Pandoc is optional; with it installed the ODT, RTF and EPUB tests run instead of skipping.
-      - name: Install Pandoc
+      - name: Install Pandoc (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq pandoc
+
+      # On Windows this also exercises finding pandoc.exe with shutil.which (DESIGN Appendix A).
+      # Chocolatey's installer changes the machine PATH, which later steps do not see, so the
+      # folder that holds pandoc.exe is added to GITHUB_PATH explicitly.
+      - name: Install Pandoc (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install pandoc --no-progress -y
+          $exe = Get-ChildItem -Path "$env:ProgramFiles\Pandoc", "$env:LOCALAPPDATA\Pandoc", "$env:ChocolateyInstall\lib\pandoc" -Filter pandoc.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { throw "pandoc.exe was not found after installing Pandoc" }
+          Add-Content -Path $env:GITHUB_PATH -Value $exe.DirectoryName
+          Write-Host "Pandoc installed in $($exe.DirectoryName)"
+
+      - name: Show the Pandoc version
+        run: pandoc --version
 
       - name: Install dependencies
         run: uv sync --frozen

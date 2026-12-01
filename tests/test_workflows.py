@@ -224,3 +224,18 @@ def test_cd_reads_registry_details_from_variables_and_secrets_only() -> None:
 def test_cd_does_not_publish_provenance_attestations_that_would_confuse_the_merge() -> None:
     cd = text("cd.yml")
     assert cd.count("provenance: false") >= 2 and "sbom: false" in cd
+
+
+def test_ci_installs_pandoc_on_both_operating_systems_so_its_tests_run() -> None:
+    job = load("ci.yml")["jobs"]["test"]
+    by_name = {s["name"]: s for s in steps(job) if "name" in s}
+    linux = by_name["Install Pandoc (Linux)"]
+    windows = by_name["Install Pandoc (Windows)"]
+    assert linux["if"] == "runner.os == 'Linux'" and "apt-get install" in linux["run"]
+    assert windows["if"] == "runner.os == 'Windows'" and "choco install pandoc" in windows["run"]
+    # A Chocolatey install does not reach later steps' PATH by itself.
+    assert "GITHUB_PATH" in windows["run"]
+    # The installed version is shown, and that step fails if Pandoc cannot be found at all.
+    names = [s.get("name") for s in steps(job)]
+    assert names.index("Show the Pandoc version") > names.index("Install Pandoc (Windows)")
+    assert "pandoc --version" in by_name["Show the Pandoc version"]["run"]

@@ -4,6 +4,7 @@ import asyncio
 import os
 import sys
 import time
+import types
 from collections.abc import Callable
 from pathlib import Path
 
@@ -97,7 +98,7 @@ def test_timeout_leaves_no_orphan_child(fake_worker: Callable, tmp_path: Path) -
 def test_concurrency_never_exceeds_the_limit(
     fake_worker: Callable, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    log = tmp_path / "events.log"
+    log = tmp_path / "events"  # one file per event, written by the fake workers
     monkeypatch.setenv("DOCMD_TEST_LOG", str(log))
     runner = make_runner(fake_worker("tracked"), max_concurrent=2)
 
@@ -107,12 +108,17 @@ def test_concurrency_never_exceeds_the_limit(
         )
 
     run(go())
+    names = [p.name.split("-") for p in log.iterdir()]
+    assert len(names) == 10, "5 conversions must leave 5 start and 5 end events"  # none lost
+    # Replay the events in time order. On a tie an end sorts first, so a tie can never
+    # make the peak look higher than it was.
+    events = sorted((int(stamp), 0 if word == "end" else 1) for stamp, _pid, word in names)
     running = peak = 0
-    for word in log.read_text().split():
-        running += 1 if word == "start" else -1
+    for _stamp, kind in events:
+        running += 1 if kind == 1 else -1
         peak = max(peak, running)
-    assert peak == 2
-    assert running == 0
+    assert peak == 2  # the limit was reached but never exceeded
+    assert running == 0  # and everything that started also finished
 
 
 def test_busy_when_no_slot_frees_up_in_time(fake_worker: Callable, tmp_path: Path) -> None:
@@ -210,15 +216,29 @@ def test_worker_failure_prints_json_error_and_no_traceback(
     assert "Traceback" not in err and str(tmp_path) not in err
 
 
-def test_worker_skips_rlimit_off_linux(monkeypatch: pytest.MonkeyPatch) -> None:
-    import resource
+@pytest.fixture
+def fake_resource(monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
+    """A stand-in for the POSIX-only ``resource`` module that records ``setrlimit`` calls.
 
-    def boom(*_args: object) -> None:
-        raise AssertionError("setrlimit must not be called off Linux")
+    The real module does not exist on Windows, so tests that look at which limit the worker
+    sets must not import it. The worker imports ``resource`` lazily, so putting this in
+    ``sys.modules`` is enough. ``fake_resource.calls`` holds the recorded calls.
+    """
+    module = types.ModuleType("resource")
+    module.RLIMIT_AS = 9  # type: ignore[attr-defined]  # the values only need to differ
+    module.RLIMIT_DATA = 2  # type: ignore[attr-defined]
+    module.calls = []  # type: ignore[attr-defined]
+    module.setrlimit = lambda *args: module.calls.append(args)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "resource", module)
+    return module
 
+
+def test_worker_skips_rlimit_off_linux(
+    monkeypatch: pytest.MonkeyPatch, fake_resource: types.ModuleType
+) -> None:
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(resource, "setrlimit", boom)
-    worker._limit_memory(1)  # must be a no-op
+    worker._limit_memory(1)  # must be a no-op, even if a cap is requested
+    assert fake_resource.calls == []  # type: ignore[attr-defined]
 
 
 # --- timeout hint ---------------------------------------------------------------------------
@@ -283,24 +303,20 @@ def test_our_own_timeout_kill_is_not_mistaken_for_out_of_memory(
     assert exc.value.message != OUT_OF_MEMORY_MESSAGE
 
 
-def test_worker_applies_no_limit_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    import resource
-
-    calls: list[tuple] = []
+def test_worker_applies_no_limit_by_default(
+    monkeypatch: pytest.MonkeyPatch, fake_resource: types.ModuleType
+) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setattr(resource, "setrlimit", lambda *args: calls.append(args))
     worker._limit_memory(0)
-    assert calls == []
+    assert fake_resource.calls == []  # type: ignore[attr-defined]
 
 
 def test_worker_opt_in_cap_uses_rlimit_data_not_address_space(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, fake_resource: types.ModuleType
 ) -> None:
-    import resource
-
-    calls: list[tuple] = []
     monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setattr(resource, "setrlimit", lambda *args: calls.append(args))
     worker._limit_memory(512)
     mb = 512 * 1024 * 1024
-    assert calls == [(resource.RLIMIT_DATA, (mb, mb))]
+    calls = fake_resource.calls  # type: ignore[attr-defined]
+    assert calls == [(fake_resource.RLIMIT_DATA, (mb, mb))]  # type: ignore[attr-defined]
+    assert fake_resource.RLIMIT_AS not in [c[0] for c in calls]  # type: ignore[attr-defined]
