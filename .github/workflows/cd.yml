@@ -13,13 +13,15 @@
 #            tests it with scripts/ci-image-test.sh, and only then pushes it UNTAGGED (by digest).
 #   merge    runs only if every build job passed. Creates the tags and verifies that each one
 #            holds both architectures.
+#   release  for a version tag only: attaches the small starter zip (launchers that download the
+#            image) to a GitHub Release. The one job with write access to the repository.
 # So a broken image never becomes a tag: if any variant or architecture fails its tests, no
 # tag moves and users keep the previous release.
 #
 # Triggers: pushing a tag like v0.1.1 publishes. Running it by hand is a dry run (build and
 # test only) unless "push" is ticked, which is only allowed from main or a version tag.
 #
-# Configuration lives in GitHub, not in the repository (see the README, "CI/CD"):
+# Configuration lives in GitHub, not in the repository (see docs/RUNBOOK.md, "CI/CD"):
 #   variables (Settings > Secrets and variables > Actions > Variables)
 #     REGISTRY      registry host. Default docker.io.
 #     IMAGE_NAME    image repository, lower case, e.g. myuser/docmd. Required to push.
@@ -281,3 +283,46 @@ jobs:
             echo "### Published ${{ matrix.variant }}"
             for ref in $TAGS; do echo "- \`$ref\` (linux/amd64, linux/arm64)"; done
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # The download for people who do not use a terminal: one small zip (no image inside; the
+  # launchers pull the pinned image from the registry). Only this job can write to the
+  # repository, only for a real version tag, and only after every tag was verified.
+  release:
+    name: GitHub Release
+    if: needs.prepare.outputs.push == 'true' && startsWith(github.ref, 'refs/tags/v')
+    needs: [prepare, merge]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the starter zip
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          ./scripts/make-starter.sh "$REGISTRY/$IMAGE_NAME" "$VERSION" lite
+          cd release
+          sha256sum "docmd-${VERSION}-starter.zip" > SHA256SUMS
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## docmd ${VERSION}"
+            echo
+            echo "**Not technical?** Download \`docmd-${VERSION}-starter.zip\` below and follow the README.txt inside it."
+            echo
+            echo "**Docker users:** \`docker pull ${REGISTRY}/${IMAGE_NAME}:${VERSION}-lite\` (or \`${VERSION}-full\`, which adds OCR for scanned documents)."
+          } > "$RUNNER_TEMP/notes.md"
+          files=("release/docmd-${VERSION}-starter.zip" release/SHA256SUMS)
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber   # a re-run of this job
+          else
+            gh release create "$TAG" "${files[@]}" --verify-tag --title "docmd ${VERSION}" --notes-file "$RUNNER_TEMP/notes.md"
+          fi

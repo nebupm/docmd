@@ -2,7 +2,8 @@
 rem docmd launcher for Windows: double-click to start docmd and open it in the browser.
 rem
 rem Steps: find Docker (starting Docker Desktop if needed), create .env if missing,
-rem load the docmd image from the bundled .tar file or build it from source, start the
+rem get the docmd image (download it when .env names a registry, else load the bundled .tar
+rem file, else build it from source), start the
 rem container, wait until it answers, then open the browser.
 rem
 rem Plain batch on purpose: no PowerShell, so execution policies on managed laptops do
@@ -43,6 +44,8 @@ copy ".env.example" ".env" >nul
 :env_ready
 set "PORT=8080"
 set "VARIANT=lite"
+set "REPO="
+set "TAG="
 if exist ".env" for /f "usebackq tokens=1,* delims==" %%A in (".env") do call :read_setting "%%A" "%%B"
 
 rem Already running: just open the browser.
@@ -54,6 +57,7 @@ if defined RUNNING (
 )
 
 rem ---- 3. Image ----
+if defined REPO goto :registry_image
 "%ENGINE%" image inspect "docmd:%VARIANT%" >nul 2>&1
 if not errorlevel 1 goto :image_ready
 set "TAR="
@@ -61,6 +65,15 @@ for %%F in ("docmd-%VARIANT%-*.tar") do if not defined TAR set "TAR=%%~fF"
 if defined TAR goto :load_image
 if exist "Dockerfile" goto :build_image
 goto :no_image
+
+:registry_image
+if not defined TAG set "TAG=%VARIANT%"
+"%ENGINE%" image inspect "%REPO%:%TAG%" >nul 2>&1
+if not errorlevel 1 goto :image_ready
+echo Downloading docmd (%REPO%:%TAG%). This happens once and can take a few minutes...
+%COMPOSE% pull
+if errorlevel 1 goto :pull_failed
+goto :image_ready
 
 :load_image
 echo Loading docmd. This happens once and can take a minute...
@@ -112,6 +125,8 @@ if not defined VAL goto :eof
 if "%VAL:~0,1%"=="%%" goto :eof
 if /i "%~1"=="DOCMD_PORT" set "PORT=%VAL%"
 if /i "%~1"=="DOCMD_VARIANT" set "VARIANT=%VAL%"
+if /i "%~1"=="DOCMD_IMAGE_REPO" set "REPO=%VAL%"
+if /i "%~1"=="DOCMD_IMAGE_TAG" set "TAG=%VAL%"
 goto :eof
 
 rem ---- Problems: say what is wrong in plain words, then wait for a key ----
@@ -139,6 +154,12 @@ goto :fail
 :load_failed
 echo.
 echo The docmd image file could not be loaded. Try downloading the bundle again.
+goto :fail
+
+:pull_failed
+echo.
+echo docmd could not be downloaded. Check that this computer is online,
+echo then double-click this file again. The messages above say more.
 goto :fail
 
 :build_failed

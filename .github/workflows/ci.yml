@@ -11,7 +11,7 @@
 #
 # A new commit always starts a fresh run of every stage. "Re-run failed jobs" on a run
 # re-runs only the failed jobs and what was skipped after them, on the same commit: useful
-# for a flaky runner, not for a code fix (see the README, section 4).
+# for a flaky runner, not for a code fix (see docs/RUNBOOK.md, section 4).
 #
 # Nothing here uses secrets, so it is safe to run for pull requests from forks.
 name: CI

@@ -25,6 +25,7 @@ SHELL_SCRIPTS = [
     "build-image.sh",
     "export-image.sh",
     "make-release.sh",
+    "make-starter.sh",
     "ci-image-test.sh",
     "require-ci-green.sh",
     "start-mac.command",
@@ -157,3 +158,68 @@ def test_smoke_scripts_read_the_image_variant_and_check_the_scanned_fixtures(nam
     assert "variant" in text.lower() and "/api/info" in text
     for needle in ("scanned.pdf", "scanned.png", "twocolumn.pdf", "engine_unavailable", "invoice"):
         assert needle in text, f"{name} does not mention {needle}"
+
+
+def test_launchers_download_the_image_when_the_settings_name_a_registry() -> None:
+    mac = (SCRIPTS / "start-mac.command").read_text(encoding="utf-8")
+    assert "DOCMD_IMAGE_REPO" in mac and "DOCMD_IMAGE_TAG" in mac
+    assert "$COMPOSE pull" in mac
+    win = "\n".join(lines("start-windows.bat"))
+    assert 'if /i "%~1"=="DOCMD_IMAGE_REPO"' in win and 'if /i "%~1"=="DOCMD_IMAGE_TAG"' in win
+    assert "%COMPOSE% pull" in win and "goto :registry_image" in win
+    # a registry setting is checked before the bundled-tar and build fallbacks
+    assert win.index("goto :registry_image") < win.index("goto :load_image")
+    assert mac.index('if [ -n "$REPO" ]') < mac.index('load -i "$TAR"')
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="builds a zip with bash and zip")
+@pytest.mark.skipif(
+    shutil.which("bash") is None or shutil.which("zip") is None, reason="bash or zip missing"
+)
+def test_starter_zip_points_at_the_registry_and_pins_the_version(tmp_path: Path) -> None:
+    import zipfile
+
+    repo = tmp_path / "repo"
+    shutil.copytree(
+        ROOT,
+        repo,
+        ignore=shutil.ignore_patterns(".git", ".venv", "release", "__pycache__", "*.tar"),
+    )
+    done = subprocess.run(
+        ["bash", "scripts/make-starter.sh", "docker.io/someone/docmd", "1.2.3", "full"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    with zipfile.ZipFile(repo / "release" / "docmd-1.2.3-starter-full.zip") as z:
+        names = {n.split("/", 1)[1] for n in z.namelist() if "/" in n}
+        assert {
+            "Start docmd.bat",
+            "Start docmd.command",
+            "compose.yaml",
+            ".env",
+            "README.txt",
+        } <= names
+        assert not any(n.endswith(".tar") for n in names), "the starter must not hold an image"
+        env = z.read("docmd-1.2.3-starter-full/.env").decode()
+        assert "DOCMD_IMAGE_REPO=docker.io/someone/docmd\n" in env
+        assert "DOCMD_IMAGE_TAG=1.2.3-full\n" in env and "DOCMD_VARIANT=full\n" in env
+        assert "\nDOCMD_WORKER_MEM_MB=" not in env  # the opt-in cap stays off
+        bat = z.read("docmd-1.2.3-starter-full/scripts/start-windows.bat")
+        assert b"\r\n" in bat and b"\n" not in bat.replace(b"\r\n", b"")
+
+
+def test_starter_script_rejects_bad_input() -> None:
+    if shutil.which("bash") is None or sys.platform == "win32":
+        pytest.skip("needs bash")
+    for args in ([], ["UPPER/Case"], ["a/b", "1.2"], ["a/b", "1.2.3", "huge"]):
+        done = subprocess.run(
+            ["bash", str(SCRIPTS / "make-starter.sh"), *args], capture_output=True, text=True
+        )
+        assert done.returncode == 2, args
+
+
+@pytest.mark.parametrize("name", BATCH_FILES)
+def test_batch_files_hold_no_unix_paths(name: str) -> None:
+    assert "/dev/" + "null" not in "\n".join(lines(name))  # cmd.exe spells it nul

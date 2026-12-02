@@ -4,7 +4,8 @@
 # What it does, in order:
 #   1. makes sure Docker (or Podman) is installed, and starts Docker Desktop if it is not running
 #   2. creates .env from .env.example if there is no .env yet
-#   3. loads the docmd image from the bundled .tar file, or builds it from source
+#   3. gets the docmd image: downloads it from the registry when .env names one
+#      (DOCMD_IMAGE_REPO), else loads the bundled .tar file, else builds it from source
 #   4. starts the container, waits until it answers, then opens the browser
 #
 # Set DOCMD_NO_BROWSER=1 to skip opening the browser (used for testing).
@@ -72,6 +73,8 @@ if [ ! -f .env ] && [ -f .env.example ]; then
 fi
 PORT="$(env_value DOCMD_PORT 8080)"
 VARIANT="$(env_value DOCMD_VARIANT lite)"
+REPO="$(env_value DOCMD_IMAGE_REPO "")"
+TAG="$(env_value DOCMD_IMAGE_TAG "$VARIANT")"
 
 # Already running: just open the browser.
 if [ -n "$($COMPOSE ps --status running -q 2>/dev/null)" ]; then
@@ -81,7 +84,14 @@ if [ -n "$($COMPOSE ps --status running -q 2>/dev/null)" ]; then
 fi
 
 # 3. Image -------------------------------------------------------------------------------
-if ! $ENGINE image inspect "docmd:${VARIANT}" >/dev/null 2>&1; then
+if [ -n "$REPO" ]; then
+  # Starter download: the image comes from the registry (the same name compose.yaml uses).
+  if ! $ENGINE image inspect "${REPO}:${TAG}" >/dev/null 2>&1; then
+    echo "Downloading docmd (${REPO}:${TAG}). This happens once and can take a few minutes..."
+    $COMPOSE pull || fail "docmd couldn't be downloaded. Check that this computer is online,
+then double-click this file again. The messages above say more."
+  fi
+elif ! $ENGINE image inspect "docmd:${VARIANT}" >/dev/null 2>&1; then
   TAR=""
   for candidate in "docmd-${VARIANT}"-*.tar; do
     if [ -f "$candidate" ]; then TAR="$candidate"; break; fi

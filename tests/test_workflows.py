@@ -290,3 +290,26 @@ def test_cd_publishing_jobs_still_depend_on_prepare_and_so_on_the_gate() -> None
     jobs = load("cd.yml")["jobs"]
     assert jobs["build"]["needs"] == "prepare"
     assert "prepare" in jobs["merge"]["needs"] and "build" in jobs["merge"]["needs"]
+
+
+def test_cd_release_job_is_the_only_one_that_can_write_and_only_for_version_tags() -> None:
+    wf = load("cd.yml")
+    release = wf["jobs"]["release"]
+    assert release["permissions"] == {"contents": "write"}
+    assert set(release["needs"]) == {"prepare", "merge"}  # after every tag was verified
+    assert "needs.prepare.outputs.push == 'true'" in release["if"]
+    assert "startsWith(github.ref, 'refs/tags/v')" in release["if"]  # never a manual dry run
+    assert "environment" not in release  # it handles no registry credentials
+    for name, job in wf["jobs"].items():
+        if name != "release":
+            assert "write" not in str(job["permissions"].get("contents")), name
+
+
+def test_cd_release_attaches_the_starter_zip_and_checksum() -> None:
+    release = load("cd.yml")["jobs"]["release"]
+    code = "\n".join(s.get("run", "") for s in steps(release))
+    assert "scripts/make-starter.sh" in code and "$REGISTRY/$IMAGE_NAME" in code
+    assert "sha256sum" in code and "SHA256SUMS" in code
+    assert "gh release create" in code and "--verify-tag" in code
+    assert "--clobber" in code  # a re-run replaces the files instead of failing
+    assert "secrets." not in str(release)  # the built-in token is enough

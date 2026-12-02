@@ -3,7 +3,7 @@ name: docmd
 services:
   docmd:
     # DOCMD_IMAGE_REPO / DOCMD_IMAGE_TAG are for running a published image instead of a
-    # local build or a loaded tar, e.g. DOCMD_IMAGE_REPO=docker.io/<user>/docmd (README,
+    # local build or a loaded tar, e.g. DOCMD_IMAGE_REPO=docker.io/<user>/docmd (docs/RUNBOOK.md,
     # "Deploying from the registry"). By default the image is the local docmd:<variant>.
     image: ${DOCMD_IMAGE_REPO:-docmd}:${DOCMD_IMAGE_TAG:-${DOCMD_VARIANT:-lite}}
     build:

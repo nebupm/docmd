@@ -222,12 +222,12 @@ def test_env_example_documents_every_setting_the_app_and_compose_read() -> None:
     assert mentioned >= COMPOSE_ONLY
 
 
-def test_advanced_image_settings_are_in_compose_and_documented_in_the_readme() -> None:
+def test_advanced_image_settings_are_in_compose_and_documented_in_the_runbook() -> None:
     compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    readme = (ROOT / "docs" / "RUNBOOK.md").read_text(encoding="utf-8")
     for name in COMPOSE_ADVANCED:
         assert f"${{{name}" in compose, f"{name} is not used by compose.yaml"
-        assert name in readme, f"{name} is not documented in README.md"
+        assert name in readme, f"{name} is not documented in docs/RUNBOOK.md"
 
 
 def test_env_example_values_are_valid_and_match_the_defaults() -> None:
