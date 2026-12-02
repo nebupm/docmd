@@ -1,14 +1,13 @@
 # Continuous integration: runs on every pull request and every push to main.
 #
-# Three stages. A stage runs only if the one before it passed, so a quick failure (a lint
-# error) does not spend minutes on the slower, more expensive jobs:
+# Two stages. Lint runs first, so a quick failure (a lint error) does not spend minutes on the
+# slower, more expensive jobs. If it passes, the three jobs below run in parallel:
 #
 #   1. lint           Python lint and format checks (ruff), plus Dockerfile, shell scripts,
 #                     workflow files and the compose file.
-#   2. test-linux     the Python test suite on Linux (required).
-#   3. test-windows   the same suite on Windows (informational), and
+#   2. test-linux     the Python test suite on Linux (required),
+#      test-windows   the same suite on Windows (informational), and
 #      image-smoke    builds the "lite" image and exercises it the way a user would run it.
-#                     These two run in parallel once the Linux tests have passed.
 #
 # A new commit always starts a fresh run of every stage. "Re-run failed jobs" on a run
 # re-runs only the failed jobs and what was skipped after them, on the same commit: useful
@@ -97,7 +96,7 @@ jobs:
 
   test-windows:
     name: Tests (windows-latest)
-    needs: test-linux
+    needs: lint
     runs-on: windows-latest
     # Informational until it has been seen green: a failure is reported on this job but does
     # not fail the workflow. Make it required by removing this line.
@@ -133,7 +132,7 @@ jobs:
 
   image-smoke:
     name: Image smoke test (lite)
-    needs: test-linux
+    needs: lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

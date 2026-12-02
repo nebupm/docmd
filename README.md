@@ -489,20 +489,24 @@ images. Nothing sensitive is stored in the repository.
 ### 4.1 The pipelines at a glance
 
 **CI** (`ci.yml`), on every pull request and every push to `main`. It uses no secrets, so it is
-safe for pull requests from forks. It runs in **three stages**, and a stage starts only if the
-one before it passed, so a quick failure (a lint error) does not spend minutes on the slower jobs:
+safe for pull requests from forks. Lint runs first, so a quick failure (a lint error) does not
+spend minutes on the slower jobs; if it passes, the three jobs after it run **in parallel**:
 
 ```
- lint ──► Tests (ubuntu-latest) ──┬──► Tests (windows-latest)   informational
-                                  └──► Image smoke test (lite)
+ lint ──┬──► Tests (ubuntu-latest)
+        ├──► Tests (windows-latest)   informational
+        └──► Image smoke test (lite)
 ```
+
+If the Linux tests fail, the Windows tests and the image test still run to completion (only a
+lint failure skips them): that is the price of finishing sooner when everything passes.
 
 | Stage | Job | What it checks |
 |---|---|---|
 | 1 | **Lint and format** | `ruff check` (the coding standard: pycodestyle, pyflakes, import order, bugbear, pyupgrade, simplifications), `ruff format --check`, `uv lock --check` (lockfile matches `pyproject.toml`), `hadolint` (Dockerfile), `shellcheck` (shell scripts), `actionlint` (these workflows), `docker compose config` |
 | 2 | **Tests (ubuntu-latest)** | The whole `pytest` suite on Linux. Required. |
-| 3 | **Tests (windows-latest)** | The same suite on Windows. Informational for now: a failure is shown on this job but does not fail the run or stop the image test. Make it required by removing `continue-on-error: true` from the job once it has been seen green. |
-| 3 | **Image smoke test (lite)** | Builds the lite image, starts it through `compose.yaml` with its real hardening, checks it runs as a non-root user with a read-only filesystem and dropped capabilities, and runs `scripts/smoke.sh` against it (every sample file, a batch and a bundle). |
+| 2 | **Tests (windows-latest)** | The same suite on Windows. Informational for now: a failure is shown on this job but does not fail the run or stop the image test. Make it required by removing `continue-on-error: true` from the job once it has been seen green. |
+| 2 | **Image smoke test (lite)** | Builds the lite image, starts it through `compose.yaml` with its real hardening, checks it runs as a non-root user with a read-only filesystem and dropped capabilities, and runs `scripts/smoke.sh` against it (every sample file, a batch and a bundle). |
 
 A new commit always starts a fresh run of every stage. GitHub's **Re-run failed jobs** button (or
 `gh run rerun <run-id> --failed`) re-runs only the failed jobs and the ones skipped after them,
@@ -677,7 +681,7 @@ disturb a docmd you already have running.
 | Windows test job fails in CI | It is informational. Read the log, fix or skip the test, then remove `continue-on-error: true` from the `test-windows` job in `ci.yml`. |
 | CD stops at "Require a passing CI run for this commit" | CI did not pass on the tagged commit, or no CI run was found for it (CI runs on pushes to `main` and on pull requests, so the commit must have been pushed to `main`). Open the run links it prints, fix the problem, push, and tag the new commit. If CI was merely slow, wait for it to finish and use **Re-run failed jobs** on the CD run. |
 | `Could not read the CI runs from GitHub` / `HTTP 403` | The token could not read workflow runs. The `prepare` job needs `actions: read` (it is set in `cd.yml`); check that nobody removed it, and that the organisation does not restrict the default token. |
-| A later CI job is "skipped" | An earlier stage failed. Fix that one first: the later stages run again on the next push. |
+| The Linux tests, Windows tests and image test are all "skipped" | Lint failed, which gates them. Fix lint first; they run again on the next push. |
 
 ---
 

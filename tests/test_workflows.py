@@ -120,15 +120,14 @@ def test_ci_uses_no_secrets() -> None:
     assert "secrets." not in text("ci.yml")  # safe to run for pull requests from forks
 
 
-def test_ci_runs_in_three_stages_so_an_early_failure_skips_the_expensive_jobs() -> None:
+def test_ci_runs_lint_first_then_everything_else_in_parallel() -> None:
     jobs = load("ci.yml")["jobs"]
     assert set(jobs) == {"lint", "test-linux", "test-windows", "image-smoke"}
     assert "needs" not in jobs["lint"]  # stage 1: nothing before it
-    assert jobs["test-linux"]["needs"] == "lint"  # stage 2
-    assert jobs["test-windows"]["needs"] == "test-linux"  # stage 3, in parallel with:
-    assert jobs["image-smoke"]["needs"] == "test-linux"  # stage 3
-    # The expensive jobs must not be able to start without a passing earlier stage.
+    # Stage 2: all three wait for lint only, so none waits for another and they run in parallel.
     for name in ("test-linux", "test-windows", "image-smoke"):
+        assert jobs[name]["needs"] == "lint", name
+        # A lint failure must skip them: no job may override the default 'if success()'.
         assert jobs[name].get("if") is None, f"{name} must not override the default 'if success()'"
 
 
