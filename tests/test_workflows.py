@@ -120,11 +120,36 @@ def test_ci_uses_no_secrets() -> None:
     assert "secrets." not in text("ci.yml")  # safe to run for pull requests from forks
 
 
+def test_ci_runs_in_three_stages_so_an_early_failure_skips_the_expensive_jobs() -> None:
+    jobs = load("ci.yml")["jobs"]
+    assert set(jobs) == {"lint", "test-linux", "test-windows", "image-smoke"}
+    assert "needs" not in jobs["lint"]  # stage 1: nothing before it
+    assert jobs["test-linux"]["needs"] == "lint"  # stage 2
+    assert jobs["test-windows"]["needs"] == "test-linux"  # stage 3, in parallel with:
+    assert jobs["image-smoke"]["needs"] == "test-linux"  # stage 3
+    # The expensive jobs must not be able to start without a passing earlier stage.
+    for name in ("test-linux", "test-windows", "image-smoke"):
+        assert jobs[name].get("if") is None, f"{name} must not override the default 'if success()'"
+
+
+def test_ci_keeps_the_documented_job_names_used_by_branch_protection() -> None:
+    names = {key: job["name"] for key, job in load("ci.yml")["jobs"].items()}
+    assert names == {
+        "lint": "Lint and format",
+        "test-linux": "Tests (ubuntu-latest)",
+        "test-windows": "Tests (windows-latest)",
+        "image-smoke": "Image smoke test (lite)",
+    }
+
+
 def test_ci_tests_linux_as_required_and_windows_as_informational() -> None:
-    job = load("ci.yml")["jobs"]["test"]
-    experimental = {m["os"]: m["experimental"] for m in job["strategy"]["matrix"]["include"]}
-    assert experimental == {"ubuntu-latest": False, "windows-latest": True}
-    assert "matrix.experimental" in job["continue-on-error"]
+    jobs = load("ci.yml")["jobs"]
+    assert jobs["test-linux"]["runs-on"] == "ubuntu-latest"
+    assert "continue-on-error" not in jobs["test-linux"]  # required
+    assert jobs["test-windows"]["runs-on"] == "windows-latest"
+    assert (
+        jobs["test-windows"]["continue-on-error"] is True
+    )  # informational: reported, not blocking
 
 
 def test_ci_smoke_tests_the_built_image() -> None:
@@ -227,15 +252,42 @@ def test_cd_does_not_publish_provenance_attestations_that_would_confuse_the_merg
 
 
 def test_ci_installs_pandoc_on_both_operating_systems_so_its_tests_run() -> None:
-    job = load("ci.yml")["jobs"]["test"]
-    by_name = {s["name"]: s for s in steps(job) if "name" in s}
-    linux = by_name["Install Pandoc (Linux)"]
-    windows = by_name["Install Pandoc (Windows)"]
-    assert linux["if"] == "runner.os == 'Linux'" and "apt-get install" in linux["run"]
-    assert windows["if"] == "runner.os == 'Windows'" and "choco install pandoc" in windows["run"]
+    jobs = load("ci.yml")["jobs"]
+    linux = {s["name"]: s for s in steps(jobs["test-linux"]) if "name" in s}
+    windows = {s["name"]: s for s in steps(jobs["test-windows"]) if "name" in s}
+    assert "apt-get install" in linux["Install Pandoc"]["run"]
+    assert "choco install pandoc" in windows["Install Pandoc"]["run"]
     # A Chocolatey install does not reach later steps' PATH by itself.
-    assert "GITHUB_PATH" in windows["run"]
-    # The installed version is shown, and that step fails if Pandoc cannot be found at all.
-    names = [s.get("name") for s in steps(job)]
-    assert names.index("Show the Pandoc version") > names.index("Install Pandoc (Windows)")
-    assert "pandoc --version" in by_name["Show the Pandoc version"]["run"]
+    assert "GITHUB_PATH" in windows["Install Pandoc"]["run"]
+    # The installed version is shown, and the install step fails if Pandoc cannot be found.
+    names = [s.get("name") for s in steps(jobs["test-windows"])]
+    assert names.index("Show the Pandoc version") > names.index("Install Pandoc")
+    assert "pandoc --version" in windows["Show the Pandoc version"]["run"]
+
+
+# --- CD requires a green CI run before it publishes ------------------------------------------
+
+
+def test_cd_requires_a_passing_ci_run_on_the_commit_before_publishing() -> None:
+    prepare = load("cd.yml")["jobs"]["prepare"]
+    gate = next(s for s in steps(prepare) if "CI run" in s.get("name", ""))
+    assert gate["if"] == "steps.meta.outputs.push == 'true'"  # a dry run publishes nothing
+    assert gate["run"].startswith("./scripts/require-ci-green.sh")
+    assert gate["env"]["SHA"] == "${{ github.sha }}"  # exactly the commit that was tagged
+    order = [s.get("name") for s in steps(prepare)]
+    assert order.index(gate["name"]) > order.index("Decide the version and whether to push")
+
+
+def test_only_the_prepare_job_can_read_actions_results() -> None:
+    wf = load("cd.yml")
+    assert wf["permissions"] == {"contents": "read"}  # the workflow default stays minimal
+    assert wf["jobs"]["prepare"]["permissions"] == {"contents": "read", "actions": "read"}
+    for name in ("build", "merge"):  # the jobs that handle registry credentials
+        assert "actions" not in wf["jobs"][name]["permissions"], name
+    assert "actions: read" not in text("ci.yml")  # CI itself never reads run results
+
+
+def test_cd_publishing_jobs_still_depend_on_prepare_and_so_on_the_gate() -> None:
+    jobs = load("cd.yml")["jobs"]
+    assert jobs["build"]["needs"] == "prepare"
+    assert "prepare" in jobs["merge"]["needs"] and "build" in jobs["merge"]["needs"]

@@ -600,13 +600,16 @@ Two GitHub Actions workflows (`.github/workflows/ci.yml`, `cd.yml`) keep the cod
 
 | Job | Checks |
 |---|---|
-| Lint and format | `ruff check` (the project's rule set: pycodestyle, pyflakes, isort, bugbear, pyupgrade, simplify), `ruff format --check`, `uv lock --check`, `hadolint` on the Dockerfile, `shellcheck` on the scripts, `actionlint` on the workflows, `docker compose config` |
-| Tests | `pytest` on `ubuntu-latest` (required, with Pandoc installed so its tests run) and `windows-latest` (informational until seen green; `continue-on-error`) |
-| Image smoke test | Builds the lite image, starts it through `compose.yaml`, and runs `scripts/ci-image-test.sh lite`: healthy, non-root, read-only root, capabilities dropped, no-new-privileges, init, localhost-only port, then `scripts/smoke.sh` |
+| 1. Lint and format | `ruff check` (the project's rule set: pycodestyle, pyflakes, isort, bugbear, pyupgrade, simplify), `ruff format --check`, `uv lock --check`, `hadolint` on the Dockerfile, `shellcheck` on the scripts, `actionlint` on the workflows, `docker compose config` |
+| 2. Tests (ubuntu-latest) | `pytest`, required, with Pandoc installed so its tests run |
+| 3. Tests (windows-latest) | `pytest`, informational until seen green (`continue-on-error: true`), with Pandoc installed through Chocolatey so `pandoc.exe` detection is exercised. Runs in parallel with the image test |
+| 3. Image smoke test | Builds the lite image, starts it through `compose.yaml`, and runs `scripts/ci-image-test.sh lite`: healthy, non-root, read-only root, capabilities dropped, no-new-privileges, init, localhost-only port, then `scripts/smoke.sh` |
+
+The stages are chained with `needs:` (`lint` → `test-linux` → `test-windows` and `image-smoke`), so a failure in an earlier stage skips the more expensive jobs instead of spending minutes on them. This saves minutes on failures only: a new commit always starts a fresh run of every stage, and "Re-run failed jobs" reuses passed jobs only for the same commit and workflow file (it suits flaky runners, not code fixes). Skipping tests that did not change between commits (for example with pytest-testmon) was rejected because it can miss a regression. The job names are unchanged so branch-protection rules keep working.
 
 **CD**, on a version tag `v*.*.*` or by hand (a manual run is a dry run unless "push" is ticked, which is only accepted from `main` or a version tag):
 
-1. `prepare` reads the version from `pyproject.toml`, fails if the tag differs, validates `IMAGE_NAME`, and decides whether to push.
+1. `prepare` reads the version from `pyproject.toml`, fails if the tag differs, validates `IMAGE_NAME`, and decides whether to push. When it will push, it also runs `scripts/require-ci-green.sh <sha>`, which asks GitHub (through `gh run list --workflow ci.yml --commit <sha>`) for the CI runs on exactly the tagged commit: one successful run passes the gate, a run still queued or in progress (or none yet, because a tag can arrive seconds after the commit) is waited for up to 25 minutes, and finished runs that all failed or were cancelled stop the release. A manual dry run publishes nothing and skips the gate.
 2. `build` is a matrix of variant (`lite`, `full`) by architecture (`amd64`, `arm64`), each on a **native** runner (`ubuntu-latest`, and `ubuntu-24.04-arm` or the `ARM64_RUNNER` variable). Each job builds the image and loads it, runs `scripts/ci-image-test.sh` (for `full` this also converts the OCR samples with `--network none`), and only then pushes it **untagged, by digest**.
 3. `merge` runs only if every `build` job passed. It creates the tags with `docker buildx imagetools create` and verifies that each tag holds exactly `linux/amd64` and `linux/arm64`.
 
@@ -623,11 +626,12 @@ Published tags (per variant): `<variant>` (moving), `<version>-<variant>` (a spe
 | Registry details in GitHub variables and environment secrets, not the repository | Names and hosts (`REGISTRY`, `IMAGE_NAME`, `ARM64_RUNNER`) are not sensitive and are variables. Credentials (`REGISTRY_USERNAME`, `REGISTRY_PASSWORD`) are secrets scoped to a `release` environment, which can restrict which tags may use them and require approval. GitHub has no vault of its own, and an external one is more infrastructure than a two- or three-person tool needs. |
 | Docker Hub by default, any registry possible | Set by variable. For `ghcr.io` the credentials fall back to the built-in `GITHUB_TOKEN`, so nothing needs storing. |
 | `scripts/ci-image-test.sh` holds the image checks | The same script runs locally, in CI and in CD, so what is tested is what can be reproduced. It uses its own compose project name and port so it does not disturb a running docmd. |
+| CD requires a green CI run on the tagged commit | CD tests the images itself, but that does not cover lint, formatting or the unit tests. Without the gate, a tag on a commit that failed CI could still publish. The gate keys on the commit SHA so the decision is about exactly the code being tagged, and it waits instead of failing when CI is merely slow. The logic is a script so it can be tested against a fake `gh` (`tests/test_require_ci.py`: success, failure, running, no run yet, timeouts, mixed results, an unreadable response, an invalid SHA). |
 | Windows test leg is informational | The suite has not been run natively on Windows; a leg that cannot be verified here must not block merges. Make it required once it has been seen green. |
 
 ### 16.3 Security properties
 
-Least-privilege `permissions` (`contents: read`; `packages: write` only on the jobs that publish); no `pull_request_target`; secrets are never interpolated into shell commands (only passed to `docker/login-action`); CI uses no secrets at all; the `release` environment is the only place credentials live; every action is pinned to a major version and kept current by Dependabot (`.github/dependabot.yml`); the lint tools run from version-pinned images; the tag must match the package version. `tests/test_workflows.py` checks these properties, and CI runs `actionlint` over the workflows.
+Least-privilege `permissions` (`contents: read`; `packages: write` only on the jobs that publish; `actions: read` only on `prepare`, so the jobs that hold registry credentials cannot read run results); no `pull_request_target`; secrets are never interpolated into shell commands (only passed to `docker/login-action`); CI uses no secrets at all; the `release` environment is the only place credentials live; every action is pinned to a major version and kept current by Dependabot (`.github/dependabot.yml`); the lint tools run from version-pinned images; the tag must match the package version. `tests/test_workflows.py` checks these properties, and CI runs `actionlint` over the workflows.
 
 ### 16.4 Verification and its limits
 

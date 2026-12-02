@@ -489,14 +489,26 @@ images. Nothing sensitive is stored in the repository.
 ### 4.1 The pipelines at a glance
 
 **CI** (`ci.yml`), on every pull request and every push to `main`. It uses no secrets, so it is
-safe for pull requests from forks.
+safe for pull requests from forks. It runs in **three stages**, and a stage starts only if the
+one before it passed, so a quick failure (a lint error) does not spend minutes on the slower jobs:
 
-| Job | What it checks |
-|---|---|
-| **Lint and format** | `ruff check` (the coding standard: pycodestyle, pyflakes, import order, bugbear, pyupgrade, simplifications), `ruff format --check`, `uv lock --check` (lockfile matches `pyproject.toml`), `hadolint` (Dockerfile), `shellcheck` (shell scripts), `actionlint` (these workflows), `docker compose config` |
-| **Tests (ubuntu-latest)** | The whole `pytest` suite on Linux. Required. |
-| **Tests (windows-latest)** | The same suite on Windows. Informational for now (a failure is shown but does not fail the run); make it required by setting `experimental: false` once it has been seen green. |
-| **Image smoke test (lite)** | Builds the lite image, starts it through `compose.yaml` with its real hardening, checks it runs as a non-root user with a read-only filesystem and dropped capabilities, and runs `scripts/smoke.sh` against it (every sample file, a batch and a bundle). |
+```
+ lint ──► Tests (ubuntu-latest) ──┬──► Tests (windows-latest)   informational
+                                  └──► Image smoke test (lite)
+```
+
+| Stage | Job | What it checks |
+|---|---|---|
+| 1 | **Lint and format** | `ruff check` (the coding standard: pycodestyle, pyflakes, import order, bugbear, pyupgrade, simplifications), `ruff format --check`, `uv lock --check` (lockfile matches `pyproject.toml`), `hadolint` (Dockerfile), `shellcheck` (shell scripts), `actionlint` (these workflows), `docker compose config` |
+| 2 | **Tests (ubuntu-latest)** | The whole `pytest` suite on Linux. Required. |
+| 3 | **Tests (windows-latest)** | The same suite on Windows. Informational for now: a failure is shown on this job but does not fail the run or stop the image test. Make it required by removing `continue-on-error: true` from the job once it has been seen green. |
+| 3 | **Image smoke test (lite)** | Builds the lite image, starts it through `compose.yaml` with its real hardening, checks it runs as a non-root user with a read-only filesystem and dropped capabilities, and runs `scripts/smoke.sh` against it (every sample file, a batch and a bundle). |
+
+A new commit always starts a fresh run of every stage. GitHub's **Re-run failed jobs** button (or
+`gh run rerun <run-id> --failed`) re-runs only the failed jobs and the ones skipped after them,
+on the *same* commit: that helps with a flaky runner or a network blip, not with a code fix.
+Skipping tests whose code did not change between commits is deliberately not done, because it
+can hide a regression.
 
 **CD** (`cd.yml`), on a version tag (`v0.1.1`) or run by hand.
 
@@ -514,7 +526,9 @@ pulls the matching one automatically.
 ```
 
 1. **prepare** reads the version from `pyproject.toml`, fails if the tag does not match it, and
-   decides whether to push.
+   decides whether to push. When it is going to push, it also **requires that CI passed on this
+   exact commit**: if CI is still running it waits (up to 25 minutes), and if CI failed or never
+   ran it stops with a message. A manual dry run skips this check.
 2. **build** runs four jobs, one per variant and architecture, each on a native runner (no
    slow emulation). Each builds the image, **tests it** with `scripts/ci-image-test.sh`
    (the same checks as CI, and for `full` also converts the OCR samples with networking
@@ -639,6 +653,7 @@ uv sync --frozen
 uv run ruff check . && uv run ruff format --check .
 uv lock --check
 uv run pytest -q
+shellcheck scripts/*.sh scripts/*.command   # needs shellcheck (brew install shellcheck)
 
 docker compose build                          # build the lite image
 scripts/ci-image-test.sh lite                 # the CI/CD image test (use `full` for the full image)
@@ -659,7 +674,10 @@ disturb a docmd you already have running.
 | A build job is waiting for approval | The `release` environment has required reviewers. Approve it on the run page, or remove the rule. |
 | The tests pass in CI but a tag was not created | `merge` runs only if every build job passed. Open the failed job: no tag moved, and nothing was published under a tag. Untagged digests left behind are harmless. |
 | `full` runs out of disk space | The full image is about 4 GB plus layers; hosted runners have limited free space. Re-run, or free space before the build. |
-| Windows test job fails in CI | It is informational. Read the log, fix or skip the test, then set `experimental: false` in `ci.yml`. |
+| Windows test job fails in CI | It is informational. Read the log, fix or skip the test, then remove `continue-on-error: true` from the `test-windows` job in `ci.yml`. |
+| CD stops at "Require a passing CI run for this commit" | CI did not pass on the tagged commit, or no CI run was found for it (CI runs on pushes to `main` and on pull requests, so the commit must have been pushed to `main`). Open the run links it prints, fix the problem, push, and tag the new commit. If CI was merely slow, wait for it to finish and use **Re-run failed jobs** on the CD run. |
+| `Could not read the CI runs from GitHub` / `HTTP 403` | The token could not read workflow runs. The `prepare` job needs `actions: read` (it is set in `cd.yml`); check that nobody removed it, and that the organisation does not restrict the default token. |
+| A later CI job is "skipped" | An earlier stage failed. Fix that one first: the later stages run again on the next push. |
 
 ---
 

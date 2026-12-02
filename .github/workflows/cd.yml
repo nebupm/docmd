@@ -6,7 +6,9 @@
 # multi-architecture tag; Docker pulls the matching one on each machine.
 #
 # Flow:
-#   prepare  checks the tag against the version in pyproject.toml and decides whether to push.
+#   prepare  checks the tag against the version in pyproject.toml, decides whether to push, and
+#            (when pushing) requires that the CI workflow passed on this exact commit, waiting
+#            for it if it is still running.
 #   build    one job per variant and architecture, each on a native runner: builds the image,
 #            tests it with scripts/ci-image-test.sh, and only then pushes it UNTAGGED (by digest).
 #   merge    runs only if every build job passed. Creates the tags and verifies that each one
@@ -53,6 +55,9 @@ jobs:
   prepare:
     name: Prepare
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read # lets the CI gate below read the results of CI runs; no other job has this
     outputs:
       version: ${{ steps.meta.outputs.version }}
       push: ${{ steps.meta.outputs.push }}
@@ -112,6 +117,17 @@ jobs:
               echo "Dry run: images are built and tested but not pushed."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # Publishing needs a green CI run on this exact commit (lint, format, the unit tests, and
+      # the lite image test). A tag pushed just after the commit waits for CI to finish. A
+      # manual dry run publishes nothing, so it skips this.
+      - name: Require a passing CI run for this commit
+        if: steps.meta.outputs.push == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: ./scripts/require-ci-green.sh "$SHA"
 
   build:
     name: Build and test ${{ matrix.variant }} (${{ matrix.arch }})
