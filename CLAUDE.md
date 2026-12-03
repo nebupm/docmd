@@ -27,6 +27,8 @@ DOCMD_VARIANT=full DOCMD_MEM_LIMIT=6g docker compose up -d     # run full image
 ./scripts/smoke.sh                        # smoke-test a running instance
 scripts/build-image.sh linux/amd64 lite  # build for another platform (tagged docmd:lite-amd64)
 scripts/make-release.sh windows|macos [full]   # release zip into release/ (git-ignored)
+scripts/release-tag.sh prepare 0.1.1     # on a branch: bump version, uv lock, commit, push the branch (never main)
+scripts/release-tag.sh tag               # on main after the PR merged: tag it, push the tag (starts CD)
 
 # Docling (the full image's engine) is optional locally; its real-engine tests skip without it:
 uv sync --extra docling && uv run docling-tools models download layout tableformer rapidocr
