@@ -118,6 +118,7 @@ needs_bash = pytest.mark.skipif(
 def run_lint_docker(tmp_path: Path, *args: str, docker_running: bool = True):
     """Run the script with a fake `docker` first on the PATH that records its arguments."""
     log = tmp_path / "docker.log"
+    log.unlink(missing_ok=True)  # one test makes several runs; each must see only its own calls
     fake = tmp_path / "bin" / "docker"
     fake.parent.mkdir(exist_ok=True)
     fake.write_text(

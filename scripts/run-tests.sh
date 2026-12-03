@@ -12,8 +12,8 @@
 #   scripts/run-tests.sh unit --dry-run     # print the commands without running them
 #   scripts/run-tests.sh docling --download-models     # fetch the Docling models (~400 MB) first
 #
-# Stages: lint, unit, ui, pdf, docling, image. `all` does not include `image` (needs Docker and
-# takes minutes): ask for it by name.
+# Stages: lint, hooks, unit, ui, pdf, docling, image. `all` does not include `hooks` or `image`
+# (both need Docker, `image` takes minutes): ask for them by name.
 #
 # A stage that cannot run (Node, Docker or the Docling models are missing) is reported as NOT RUN
 # with the reason and makes the whole run fail: a stage you asked for never "passes" by doing
@@ -22,7 +22,9 @@ set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
 ALL_STAGES=(lint unit ui pdf docling)
-KNOWN_STAGES=(lint unit ui pdf docling image)
+KNOWN_STAGES=(lint hooks unit ui pdf docling image)
+# The pre-commit version CI uses (PRE_COMMIT_VERSION in .github/workflows/ci.yml; a test keeps them equal).
+PRE_COMMIT="pre-commit@4.7.0"
 DRY=false
 DOWNLOAD=false
 LIST=false
@@ -33,7 +35,8 @@ REASON=""
 
 describe() {
   case "$1" in
-    lint) echo "Code style and consistency: ruff, the lockfile, shell scripts" ;;
+    lint) echo "The commit-stage git hooks, as CI runs them: ruff, the lockfile, shell scripts" ;;
+    hooks) echo "The push-stage git hooks: Dockerfile, workflows, compose file (needs Docker)" ;;
     unit) echo "The whole pytest suite (tests that need Docling or its models skip themselves)" ;;
     ui) echo "The web page's checks and the Markdown parser (the parser tests run under Node)" ;;
     pdf) echo "The warning for PDFs whose pages hold no text" ;;
@@ -51,7 +54,7 @@ usage() {
   for stage in "${KNOWN_STAGES[@]}"; do
     printf '  %-8s %s\n' "$stage" "$(describe "$stage")"
   done
-  printf '  %-8s %s\n' all "lint, unit, ui, pdf and docling, then a summary (not image)"
+  printf '  %-8s %s\n' all "lint, unit, ui, pdf and docling, then a summary (not hooks or image)"
   echo
   echo "Nothing was run. The guide is in docs/RUNBOOK.md, section 8."
 }
@@ -81,17 +84,17 @@ pytest_run() {
 # Each stage returns 0 (passed), 1 (failed) or 3 (could not run; REASON says why).
 
 stage_lint() {
-  local rc=0
-  run uv run ruff check . || rc=1
-  run uv run ruff format --check . || rc=1
-  run uv lock --check || rc=1
-  if [[ "$DRY" == true ]] || command -v shellcheck >/dev/null 2>&1; then
-    run shellcheck -x scripts/*.sh scripts/*.command || rc=1
-  else
-    NOTES+=("lint: shellcheck is not installed, so the shell scripts were not checked (brew install shellcheck)")
-    echo "  note: shellcheck is not installed, skipping it (brew install shellcheck)"
+  # The rules live only in .pre-commit-config.yaml; pre-commit fetches shellcheck itself.
+  run uvx "$PRE_COMMIT" run --all-files --show-diff-on-failure || return 1
+}
+
+stage_hooks() {
+  need docker "The Dockerfile, workflow and compose checks run in containers." || return 3
+  if [[ "$DRY" != true ]] && ! docker info >/dev/null 2>&1; then
+    REASON="Docker is installed but not running. Start Docker Desktop and try again."
+    return 3
   fi
-  return "$rc"
+  run uvx "$PRE_COMMIT" run --all-files --hook-stage pre-push --show-diff-on-failure || return 1
 }
 
 stage_unit() {
@@ -139,6 +142,7 @@ stage_image() {
 run_stage() {
   case "$1" in
     lint) stage_lint ;;
+    hooks) stage_hooks ;;
     unit) stage_unit ;;
     ui) stage_ui ;;
     pdf) stage_pdf ;;
@@ -168,7 +172,7 @@ while [[ $# -gt 0 ]]; do
     all)
       for stage in "${ALL_STAGES[@]}"; do add_stage "$stage"; done
       ;;
-    lint | unit | ui | pdf | docling | image) add_stage "$1" ;;
+    lint | hooks | unit | ui | pdf | docling | image) add_stage "$1" ;;
     *)
       echo "Unknown stage or option: $1" >&2
       usage >&2

@@ -24,7 +24,8 @@ pytestmark = [
     pytest.mark.skipif(shutil.which("bash") is None, reason="bash not available"),
 ]
 
-STAGES = ["lint", "unit", "ui", "pdf", "docling", "image"]
+STAGES = ["lint", "hooks", "unit", "ui", "pdf", "docling", "image"]
+PRE_COMMIT = "pre-commit@4.7.0"
 DOWNLOAD = "uv run --extra docling docling-tools models download layout tableformer rapidocr"
 
 
@@ -73,9 +74,8 @@ def test_list_shows_every_stage_with_its_commands() -> None:
         assert re.search(rf"^== {stage}: ", done.stdout, re.MULTILINE), stage
     shown = commands(done.stdout)
     for expected in (
-        "uv run ruff check .",
-        "uv run ruff format --check .",
-        "uv lock --check",
+        f"uvx {PRE_COMMIT} run --all-files --show-diff-on-failure",
+        f"uvx {PRE_COMMIT} run --all-files --hook-stage pre-push --show-diff-on-failure",
         "uv run pytest -q -rs",
         "uv run pytest -q -rs tests/test_ui.py tests/test_markdown_js.py",
         "uv run pytest -q -rs tests/test_pdf_text.py",
@@ -93,6 +93,23 @@ def test_a_dry_run_prints_the_command_and_says_nothing_was_executed() -> None:
     assert commands(done.stdout) == ["uv run pytest -q -rs"]
     assert "Dry run: nothing was executed" in done.stdout
     assert "== summary" not in done.stdout  # there is no result to summarise
+
+
+def test_lint_runs_the_hooks_instead_of_repeating_their_commands() -> None:
+    shown = commands(run("lint", "--dry-run").stdout)
+    assert shown == [f"uvx {PRE_COMMIT} run --all-files --show-diff-on-failure"]
+    assert "ruff" not in SCRIPT.read_text(encoding="utf-8").split("stage_lint()")[1].split("}")[0]
+
+
+def test_the_runner_uses_the_same_pre_commit_version_as_ci() -> None:
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    pinned = re.search(r'PRE_COMMIT_VERSION: "([\d.]+)"', ci).group(1)
+    assert f"pre-commit@{pinned}" == PRE_COMMIT
+
+
+def test_the_hooks_stage_needs_docker_and_is_not_part_of_all() -> None:
+    assert "(needs docker:" in run("hooks", "--dry-run").stdout
+    assert "--hook-stage pre-push" not in run("all", "--dry-run").stdout
 
 
 def test_all_is_lint_unit_ui_pdf_docling_and_not_the_image_stage() -> None:
@@ -130,7 +147,7 @@ def test_arguments_after_double_dash_go_to_pytest() -> None:
     assert commands(done.stdout)[0].endswith("tests/test_markdown_js.py -x")
 
 
-@pytest.mark.parametrize("stages", [["unit", "ui"], ["lint"], ["image"], ["all"]])
+@pytest.mark.parametrize("stages", [["unit", "ui"], ["lint"], ["hooks"], ["image"], ["all"]])
 def test_pytest_arguments_need_exactly_one_pytest_stage(stages: list[str]) -> None:
     done = run(*stages, "--dry-run", "--", "-x")
     assert done.returncode == 2 and "exactly one pytest stage" in done.stderr
