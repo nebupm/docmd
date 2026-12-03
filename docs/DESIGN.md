@@ -606,7 +606,7 @@ Two GitHub Actions workflows (`.github/workflows/ci.yml`, `cd.yml`) keep the cod
 
 | Job | Checks |
 |---|---|
-| 1. Lint and format | `ruff check` (the project's rule set: pycodestyle, pyflakes, isort, bugbear, pyupgrade, simplify), `ruff format --check`, `uv lock --check`, `hadolint` on the Dockerfile, `shellcheck` on the scripts, `actionlint` on the workflows, `docker compose config` |
+| 1. Lint and format | Runs the git hooks in `.pre-commit-config.yaml` over the whole tree (`pre-commit run --all-files`, once per stage): `ruff check`, `ruff format --check`, `uv lock --check`, `shellcheck` (commit stage); `hadolint`, `actionlint`, `docker compose config` via `scripts/lint-docker.sh` (push stage). One definition of the rules serves local hooks and CI; hooks are advisory (bypassable), CI is the binding check. |
 | 2. Tests (ubuntu-latest) | `pytest`, required, with Pandoc installed so its tests run. Runs in parallel with the next two |
 | 3. Tests (windows-latest) | `pytest`, informational until seen green (`continue-on-error: true`), with Pandoc installed through Chocolatey so `pandoc.exe` detection is exercised. Runs in parallel with the other two |
 | 2. Image smoke test | Builds the lite image, starts it through `compose.yaml`, and runs `scripts/ci-image-test.sh lite`: healthy, non-root, read-only root, capabilities dropped, no-new-privileges, init, localhost-only port, then `scripts/smoke.sh` |

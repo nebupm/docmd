@@ -30,6 +30,7 @@ machine-readable spec is served at `/openapi.json`.
    [Docling](#85-the-docling-stage-step-by-step) · [reading results](#86-reading-the-results) ·
    [test map](#87-what-each-test-file-covers) · [before you push](#89-before-you-push) ·
    [problems](#811-common-problems))
+9. [Git hooks: lint before commit and push](#9-git-hooks-lint-before-commit-and-push)
    ([launchers](#71-launchers-start-and-stop) · [smoke tests](#72-smoke-tests) ·
    [images](#73-building-and-exporting-images) · [downloads](#74-making-the-downloads) ·
    [CI helpers](#75-testing-an-image-and-the-ci-gate) · [releasing](#76-cutting-a-release))
@@ -517,7 +518,7 @@ lint failure skips them): that is the price of finishing sooner when everything 
 
 | Stage | Job | What it checks |
 |---|---|---|
-| 1 | **Lint and format** | `ruff check` (the coding standard: pycodestyle, pyflakes, import order, bugbear, pyupgrade, simplifications), `ruff format --check`, `uv lock --check` (lockfile matches `pyproject.toml`), `hadolint` (Dockerfile), `shellcheck` (shell scripts), `actionlint` (these workflows), `docker compose config` |
+| 1 | **Lint and format** | Runs the git hooks in `.pre-commit-config.yaml` over the whole tree, for both stages: `ruff check`, `ruff format --check`, `uv lock --check`, `shellcheck` (commit stage) and `hadolint`, `actionlint`, `docker compose config` (push stage). The rules live only in that file; see [section 9](#9-git-hooks-lint-before-commit-and-push) |
 | 2 | **Tests (ubuntu-latest)** | The whole `pytest` suite on Linux. Required. |
 | 2 | **Tests (windows-latest)** | The same suite on Windows. Informational for now: a failure is shown on this job but does not fail the run or stop the image test. Make it required by removing `continue-on-error: true` from the job once it has been seen green. |
 | 2 | **Image smoke test (lite)** | Builds the lite image, starts it through `compose.yaml` with its real hardening, checks it runs as a non-root user with a read-only filesystem and dropped capabilities, and runs `scripts/smoke.sh` against it (every sample file, a batch and a bundle). |
@@ -713,6 +714,8 @@ uv run ruff check . && uv run ruff format --check .
 uv lock --check
 uv run pytest -q
 shellcheck scripts/*.sh scripts/*.command   # needs shellcheck (brew install shellcheck)
+# or run every lint check exactly as CI does (needs Docker for the push stage):
+uvx pre-commit run --all-files && uvx pre-commit run --all-files --hook-stage pre-push
 
 docker compose build                          # build the lite image
 scripts/ci-image-test.sh lite                 # the CI/CD image test (use `full` for the full image)
@@ -811,6 +814,7 @@ means the script changes nothing outside this computer; the two exceptions are m
 | [`make-release.sh`](#74-making-the-downloads), [`make-starter.sh`](#74-making-the-downloads) | Maintainers | Build the offline bundle and the starter zip | No |
 | [`ci-image-test.sh`](#75-testing-an-image-and-the-ci-gate) | Maintainers, CI, CD | Start a built image with its real hardening and check it | No |
 | [`require-ci-green.sh`](#75-testing-an-image-and-the-ci-gate) | CD, `release-tag.sh` | Check that CI passed on a commit | **Reads** from GitHub |
+| [`lint-docker.sh`](#78-lint-checks-that-need-docker) | Git hooks (push stage), CI | Run `hadolint`, `actionlint`, `docker compose config` with pinned tool images | Only to pull the tool image the first time |
 | [`run-tests.sh`](#77-running-the-tests) | Maintainers | Run the tests in named stages, printing each command | No (only what a stage needs: Docker for `image`) |
 | [`release-tag.sh`](#76-cutting-a-release) | Maintainers | Prepare a release branch, then tag the merged commit | **Pushes** a branch and a tag; the tag starts CD, which publishes |
 
@@ -971,6 +975,18 @@ by doing nothing. Nothing is downloaded unless `--download-models` is given. Exi
 every stage passed; `2` means bad arguments. The full guide, including how to read the results, is
 [section 8](#8-running-the-tests).
 
+### 7.8 Lint checks that need Docker
+
+```bash
+scripts/lint-docker.sh hadolint      # the Dockerfile
+scripts/lint-docker.sh actionlint    # the GitHub Actions workflows
+scripts/lint-docker.sh compose       # compose.yaml is valid
+```
+
+The push-stage hooks call this script, so the tool versions are pinned in one place (the two
+`*_IMAGE` lines at its top). If Docker is not installed or not running the check **fails** with a
+message rather than passing by doing nothing. Exit status `2` means an unknown check name.
+
 ## 8. Running the tests
 
 A guide to running, reading and choosing tests. Every command here is also what
@@ -1016,14 +1032,18 @@ You can give several stages, in the order you want them: `scripts/run-tests.sh l
 - **`uv lock --check`** fails if `pyproject.toml` and `uv.lock` disagree, which CI also checks.
 - **`pytest -q -rs`**: `-q` is quiet (one dot per passing test), and `-rs` adds a list of every
   skipped test with the reason, which is how you notice what did not really run.
-- CI also runs `hadolint` (the Dockerfile), `actionlint` (the workflows) and `docker compose
-  config`. They run in containers, so they are not in the `lint` stage; to run them yourself:
+- The `lint` stage repeats the commit-stage checks by hand. The checks that need Docker
+  (`hadolint` for the Dockerfile, `actionlint` for the workflows, `docker compose config`) are the
+  push-stage git hooks, so they are not in the `lint` stage; to run them yourself:
 
   ```bash
-  docker run --rm -i hadolint/hadolint:v2.15.1 hadolint - < Dockerfile
-  docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
-  docker compose config -q
+  scripts/lint-docker.sh hadolint
+  scripts/lint-docker.sh actionlint
+  scripts/lint-docker.sh compose
   ```
+
+  or all of the hooks at once with `uvx pre-commit run --all-files --hook-stage pre-push`
+  ([section 9](#9-git-hooks-lint-before-commit-and-push)).
 
 ### 8.4 Running less: one file, one test, one idea
 
@@ -1130,6 +1150,7 @@ shows what the test was doing. Then re-run just that test with `-x -vv` (8.4).
 | `test_scripts.py` | Static checks of the launchers and scripts (line endings, labels, the starter zip) |
 | `test_run_tests_script.py` | This runner: the stages, the printed commands, the refusals |
 | `test_release_tag.py` | `release-tag.sh` against throwaway git repositories and a local "remote" |
+| `test_pre_commit_config.py` | The lint hooks: every check present, fast ones on commit and Docker ones on push, nothing rewrites files, tools pinned; `lint-docker.sh` with a fake `docker` |
 | `test_require_ci.py` | `require-ci-green.sh` against a fake `gh` |
 | `test_workflows.py` | The CI and CD workflows: pinned actions, least privilege, no credentials, tags only after tests |
 
@@ -1196,3 +1217,53 @@ Drop in two or three files from `tests/fixtures/` and check that:
 | `image` fails with a port error | Something is using port 18080. Set `DOCMD_CITEST_PORT=18081` and run again. |
 | Passes on your Mac but fails on CI | Look for something your machine provides by default: a git default branch name, an installed tool, a time zone. The failure's `E` lines say which. |
 | `ruff format --check` fails | Run `uv run ruff format .` and commit the result. |
+
+## 9. Git hooks: lint before commit and push
+
+The lint rules live in one file, `.pre-commit-config.yaml`, run by the
+[pre-commit](https://pre-commit.com) framework. Git runs them on your computer, and CI runs the
+same file over the whole tree, so there is one definition and no second copy to keep in step.
+
+| Stage | When | Checks | Needs |
+|---|---|---|---|
+| commit | `git commit` | `ruff check`, `ruff format --check`, `uv lock --check`, `shellcheck` (about a second or two) | `uv` (and, for shell scripts, nothing else: the `shellcheck` binary comes with the hook) |
+| push | `git push` | `hadolint`, `actionlint`, `docker compose config` | Docker running |
+
+None of the hooks changes a file. A failed `ruff format --check` tells you to run
+`uv run ruff format .` yourself, and line endings are never rewritten (the `.bat` files must stay
+CRLF).
+
+### 9.1 Turning them on (once per clone)
+
+Hooks are not copied by `git clone`, so each person runs this once:
+
+```bash
+uvx pre-commit install        # installs the commit and push hooks into .git/hooks
+```
+
+Run the checks by hand, any time:
+
+```bash
+uvx pre-commit run --all-files                          # commit-stage checks
+uvx pre-commit run --all-files --hook-stage pre-push    # Docker checks
+```
+
+### 9.2 When a hook blocks you
+
+Read its message, fix the problem and commit again. To skip one hook for a single push, for example
+because Docker is not running: `SKIP=hadolint git push`. To skip all hooks once: `git commit
+--no-verify` or `git push --no-verify`.
+
+### 9.3 Why CI still runs them
+
+Hooks are advisory. They are skipped with `--no-verify`, they do not exist in a fresh clone until
+installed, and they do not run for edits made on github.com or by Dependabot. The CI job
+**Lint and format** therefore runs `pre-commit run --all-files` for both stages, using the same
+config, and CD requires CI to be green. Locally the hooks give the fast feedback; CI is the check
+that cannot be bypassed.
+
+### 9.4 Changing a rule or a tool version
+
+Edit `.pre-commit-config.yaml` (or the pinned image tags at the top of `scripts/lint-docker.sh`)
+and nothing else; CI picks it up. External tools are pinned to a release (`rev:`); to update them,
+change the pin and run the checks. `tests/test_pre_commit_config.py` guards the structure.

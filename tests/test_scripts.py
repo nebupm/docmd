@@ -28,6 +28,7 @@ SHELL_SCRIPTS = [
     "make-starter.sh",
     "release-tag.sh",
     "run-tests.sh",
+    "lint-docker.sh",
     "ci-image-test.sh",
     "require-ci-green.sh",
     "start-mac.command",

@@ -1,0 +1,77 @@
+# The lint checks for this repository, defined once. Two things run them:
+#
+#   - git, on your machine:  `pre-commit install` once per clone, then they run on every commit
+#     (the fast checks) and every push (the Docker-based checks).
+#   - CI, the "Lint and format" job:  `pre-commit run --all-files` for both stages.
+#
+# So a rule lives here and nowhere else. Hooks never change your files: they only report, and
+# the fix commands are in docs/RUNBOOK.md section 9. Tests are not hooks (see section 8).
+#
+# Line endings are deliberately NOT checked or fixed here: the .bat files must stay CRLF and
+# everything else LF (see .gitattributes), and a whitespace fixer would break that.
+minimum_pre_commit_version: "3.2.0"
+default_install_hook_types: [pre-commit, pre-push]
+# A hook with no `stages` would run at every stage, including push: make commit the default, and
+# let the Docker-based hooks say `pre-push` explicitly.
+default_stages: [pre-commit]
+
+repos:
+  - repo: local
+    hooks:
+      # ruff and uv run from the project's own locked environment, so the version is the one in
+      # uv.lock (not a second pin). --force-exclude keeps the exclusions in pyproject.toml working
+      # when files are passed by name.
+      - id: ruff-check
+        name: ruff check (coding standard)
+        entry: uv run --frozen ruff check --force-exclude
+        language: system
+        types: [python]
+
+      - id: ruff-format
+        name: ruff format --check
+        entry: uv run --frozen ruff format --check --force-exclude
+        language: system
+        types: [python]
+
+      - id: uv-lock
+        name: uv lock --check (uv.lock matches pyproject.toml)
+        entry: uv lock --check
+        language: system
+        files: ^(pyproject\.toml|uv\.lock)$
+        pass_filenames: false
+
+      # Slower checks that need Docker run before a push, not on every commit. The tool images
+      # are pinned in scripts/lint-docker.sh.
+      - id: hadolint
+        name: hadolint (Dockerfile)
+        entry: scripts/lint-docker.sh hadolint
+        language: system
+        files: ^Dockerfile$
+        pass_filenames: false
+        stages: [pre-push]
+
+      - id: actionlint
+        name: actionlint (GitHub Actions workflows)
+        entry: scripts/lint-docker.sh actionlint
+        language: system
+        files: ^\.github/workflows/
+        pass_filenames: false
+        stages: [pre-push]
+
+      - id: compose-config
+        name: docker compose config (compose.yaml is valid)
+        entry: scripts/lint-docker.sh compose
+        language: system
+        files: ^(compose\.yaml|\.env\.example)$
+        pass_filenames: false
+        stages: [pre-push]
+
+  # shellcheck comes from a pinned mirror that installs the binary itself, so nothing has to be
+  # installed on your machine. -x follows `source`d files.
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.11.0.1
+    hooks:
+      - id: shellcheck
+        args: [-x]
+        types: [file]
+        files: ^scripts/.*\.(sh|command)$

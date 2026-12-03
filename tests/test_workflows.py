@@ -102,18 +102,18 @@ def test_ci_runs_on_pull_requests_and_main() -> None:
     assert on["push"]["branches"] == ["main"]
 
 
-def test_ci_checks_lint_format_and_standards() -> None:
-    ci = text("ci.yml")
-    for command in (
-        "uv run ruff check .",
-        "uv run ruff format --check .",
-        "uv lock --check",
-        "hadolint",
-        "shellcheck",
-        "actionlint",
-        "docker compose config -q",
-    ):
-        assert command in ci, f"CI does not run {command}"
+def test_ci_lint_runs_the_pre_commit_hooks_for_both_stages_with_a_pinned_tool() -> None:
+    lint = load("ci.yml")["jobs"]["lint"]
+    commands = [s.get("run", "") for s in steps(lint)]
+    commit = next(c for c in commands if "pre-commit" in c and "--hook-stage" not in c)
+    push = next(c for c in commands if "--hook-stage pre-push" in c)
+    for command in (commit, push):
+        assert command.startswith('uvx "pre-commit@$PRE_COMMIT_VERSION" run')
+        assert "--all-files" in command  # CI checks the whole tree, not just what changed
+    assert re.fullmatch(r"\d+\.\d+\.\d+", str(load("ci.yml")["env"]["PRE_COMMIT_VERSION"]))
+    # The rules live in .pre-commit-config.yaml, not repeated here (see test_pre_commit_config.py).
+    for repeated in ("ruff check", "ruff format", "hadolint", "actionlint", "shellcheck"):
+        assert repeated not in " ".join(commands), f"{repeated} is defined twice"
 
 
 def test_ci_uses_no_secrets() -> None:
