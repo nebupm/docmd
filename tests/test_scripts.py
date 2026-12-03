@@ -224,3 +224,13 @@ def test_starter_script_rejects_bad_input() -> None:
 @pytest.mark.parametrize("name", BATCH_FILES)
 def test_batch_files_hold_no_unix_paths(name: str) -> None:
     assert "/dev/" + "null" not in "\n".join(lines(name))  # cmd.exe spells it nul
+
+
+def test_every_script_is_documented_in_the_runbook_script_reference() -> None:
+    runbook = (ROOT / "docs" / "RUNBOOK.md").read_text(encoding="utf-8")
+    assert "## 7. Script reference" in runbook
+    reference = runbook.split("## 7. Script reference", 1)[1]
+    for path in sorted(SCRIPTS.iterdir()):
+        if path.suffix in {".txt", ".md"}:
+            continue  # text templates copied into the downloads, not scripts
+        assert path.name in reference, f"{path.name} is not in RUNBOOK section 7"

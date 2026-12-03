@@ -24,6 +24,10 @@ machine-readable spec is served at `/openapi.json`.
 4. [CI/CD (for maintainers)](#4-cicd-for-maintainers)
 5. [Running from source and development](#5-running-from-source-and-development)
 6. [Privacy and security](#6-privacy-and-security)
+7. [Script reference](#7-script-reference)
+   ([launchers](#71-launchers-start-and-stop) · [smoke tests](#72-smoke-tests) ·
+   [images](#73-building-and-exporting-images) · [downloads](#74-making-the-downloads) ·
+   [CI helpers](#75-testing-an-image-and-the-ci-gate) · [releasing](#76-cutting-a-release))
 
 ## 1. Quick start
 
@@ -773,10 +777,7 @@ scripts/make-release.sh macos            # release/docmd-<version>-macos-arm64.z
 scripts/make-release.sh windows full     # the full version
 ```
 
-Other scripts: `scripts/build-image.sh <platform> <variant>` builds one image,
-`scripts/export-image.sh <platform> <variant>` writes it to a tar file,
-`scripts/ci-image-test.sh <variant>` tests a built image, and `scripts/smoke.ps1` is the
-PowerShell version of the smoke test.
+Every script, with its arguments and settings, is described in [section 7](#7-script-reference).
 
 Design, API, security model and decisions are in `docs/DESIGN.md`; the phased plan, acceptance
 criteria and measured results are in `docs/PLAN.md`.
@@ -790,3 +791,155 @@ criteria and measured results are in `docs/PLAN.md`.
 - The fonts (Atkinson Hyperlegible Next and Mono) are licensed under the SIL Open Font
   License; the licence text is in `src/docmd/static/fonts/`. The OCR and layout models in the
   full image have their own licences, listed in `licenses/THIRD-PARTY-MODELS.md`.
+
+## 7. Script reference
+
+Everything in `scripts/`, in one place. Run them from the repository root unless noted. "Local"
+means the script changes nothing outside this computer; the two exceptions are marked.
+
+| Script | Who runs it | What it does | Reaches outside this computer? |
+|---|---|---|---|
+| [`start-*` / `stop-*`](#71-launchers-start-and-stop) | End users (double-click) | Start and stop docmd | Only to download the image, if `.env` names a registry |
+| [`smoke.sh`, `smoke.ps1`](#72-smoke-tests) | Maintainers | Posts every test fixture to a running docmd | No (your own instance) |
+| [`build-image.sh`](#73-building-and-exporting-images), [`export-image.sh`](#73-building-and-exporting-images) | Maintainers | Build an image for one platform; export it as a tar file | No |
+| [`make-release.sh`](#74-making-the-downloads), [`make-starter.sh`](#74-making-the-downloads) | Maintainers | Build the offline bundle and the starter zip | No |
+| [`ci-image-test.sh`](#75-testing-an-image-and-the-ci-gate) | Maintainers, CI, CD | Start a built image with its real hardening and check it | No |
+| [`require-ci-green.sh`](#75-testing-an-image-and-the-ci-gate) | CD, `release-tag.sh` | Check that CI passed on a commit | **Reads** from GitHub |
+| [`release-tag.sh`](#76-cutting-a-release) | Maintainers | Prepare a release branch, then tag the merged commit | **Pushes** a branch and a tag; the tag starts CD, which publishes |
+
+### 7.1 Launchers: start and stop
+
+| File | Platform |
+|---|---|
+| `scripts/start-mac.command`, `scripts/stop-mac.command` | macOS |
+| `scripts/start-windows.bat`, `scripts/stop-windows.bat` | Windows |
+
+These are what the **Start docmd** and **Stop docmd** shortcuts in a bundle or starter zip run.
+Double-click them; there are no arguments.
+
+**Start** does, in order: finds Docker (or Podman) and starts Docker Desktop if it is not running;
+creates `.env` from `.env.example` if there is none; gets the image; runs
+`docker compose up -d --no-build`; waits for `/healthz`; opens the browser. It gets the image
+from the first of these that applies:
+
+1. the registry, when `.env` sets `DOCMD_IMAGE_REPO` (it runs `docker compose pull`; the tag is
+   `DOCMD_IMAGE_TAG`, default the variant),
+2. the local image `docmd:<variant>`,
+3. a bundled `docmd-<variant>-*.tar` (`docker load`),
+4. building from the `Dockerfile`, if the source is present.
+
+If docmd is already running it just opens the browser. **Stop** runs `docker compose down`.
+
+Settings: `DOCMD_PORT`, `DOCMD_VARIANT`, `DOCMD_IMAGE_REPO` and `DOCMD_IMAGE_TAG` are read from
+`.env`; set `DOCMD_NO_BROWSER=1` in the environment to skip opening the browser. The `.bat` files
+must stay CRLF and ASCII-only, and cannot be run on a Mac (see `docs/PLAN.md` for the Windows
+checklist).
+
+### 7.2 Smoke tests
+
+`scripts/smoke.sh` (macOS, Linux) and `scripts/smoke.ps1` (Windows PowerShell) post every file in
+`tests/fixtures/` to a **running** docmd and check the result: valid files must return `200` with
+Markdown, and the deliberately bad ones must be rejected with `415 unsupported_type`. What counts
+as correct for scanned files depends on the image variant, which they read from `/api/info`.
+
+```bash
+./scripts/smoke.sh                          # http://127.0.0.1:8080
+DOCMD_PORT=8081 ./scripts/smoke.sh          # another port
+DOCMD_SMOKE_HOST=192.168.1.20 ./scripts/smoke.sh   # another host
+DOCMD_AUTH_USER=u DOCMD_AUTH_PASSWORD=p ./scripts/smoke.sh   # when basic auth is on
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\smoke.ps1
+$env:DOCMD_PORT = 8081; powershell -ExecutionPolicy Bypass -File scripts\smoke.ps1
+```
+
+Exit status `0` means every check passed. They need `curl` (`curl.exe` on Windows).
+
+### 7.3 Building and exporting images
+
+```bash
+scripts/build-image.sh                       # this machine's platform, lite
+scripts/build-image.sh linux/amd64 lite      # for a Windows (x86-64) machine
+scripts/build-image.sh linux/arm64 full
+
+scripts/export-image.sh linux/amd64 lite     # writes release/docmd-lite-amd64.tar
+```
+
+- `build-image.sh [platform] [variant]` builds with `docker buildx` and loads the result as
+  `docmd:<variant>-<arch>` (for example `docmd:lite-amd64`), so an image for another architecture
+  never replaces the `docmd:<variant>` that compose uses. Platform is `linux/amd64` or
+  `linux/arm64` (default: this machine); variant is `lite` (default) or `full`.
+- `export-image.sh <platform> [variant]` writes a tar file to `release/` (git-ignored) without
+  loading anything locally. The tar carries the tag compose expects, `docmd:<variant>`, and the
+  launchers `docker load` it on the target machine. The platform is required.
+
+Both exit `2` on an unknown platform or variant. Building the `full` image downloads PyTorch and
+the OCR models and takes a long time.
+
+### 7.4 Making the downloads
+
+```bash
+scripts/make-release.sh windows [lite|full]  # release/docmd-<version>-windows-amd64[-full].zip
+scripts/make-release.sh macos   [lite|full]  # release/docmd-<version>-macos-arm64[-full].zip
+
+scripts/make-starter.sh <image> [version] [lite|full]
+scripts/make-starter.sh docker.io/deneasta/docmd 0.1.0     # release/docmd-0.1.0-starter.zip
+```
+
+- `make-release.sh` builds the **offline bundle** for one OS: it calls `export-image.sh` and zips
+  the image tar with `compose.yaml`, `.env.example`, that OS's launchers and a `README.txt`. It is
+  built by hand and not published (the Windows bundle is about 200 MB). The staged `.env.example`
+  selects the variant and memory limit and keeps the opt-in worker memory cap off.
+- `make-starter.sh` builds the **starter zip** that users download from the GitHub Release: about
+  12 KB, both operating systems, no image inside. Its `.env` sets `DOCMD_IMAGE_REPO=<image>` and
+  pins `DOCMD_IMAGE_TAG=<version>-<variant>`. The version defaults to the one in
+  `pyproject.toml` and must look like `0.1.0`. CD runs it for you on a version tag; run it by hand
+  only for a release that CD did not create ([4.4](#44-publishing-a-release)).
+
+Both write to `release/`, which is git-ignored, and exit `2` on bad arguments.
+
+### 7.5 Testing an image and the CI gate
+
+```bash
+scripts/ci-image-test.sh lite        # needs the image docmd:lite (docker compose build)
+scripts/ci-image-test.sh full        # needs docmd:full
+DOCMD_CITEST_PORT=18081 scripts/ci-image-test.sh lite   # another port (default 18080)
+
+scripts/require-ci-green.sh <40-character commit sha>
+```
+
+- `ci-image-test.sh <lite|full>` is the image test that CI and CD run. It starts the image
+  through `compose.yaml` (so the real hardening applies) under its own project name
+  `docmd-citest` and port `18080`, which leaves a docmd you already run alone. It waits for
+  healthy, checks the container is locked down (non-root, read-only root, capabilities dropped,
+  no-new-privileges, init, localhost-only port), runs `smoke.sh`, and for `full` also converts the
+  OCR samples with networking off. It always tears down, and prints the container logs on failure.
+  Exit `0` means every check passed.
+- `require-ci-green.sh <sha>` asks GitHub (through the `gh` CLI, with `jq`) for the CI runs on that
+  exact commit: it exits `0` when one passed, waits while one is queued or running or none exists
+  yet, and exits `1` when all failed or the time ran out (`2` for a bad sha). CD runs it before
+  publishing and `release-tag.sh tag` runs it before tagging. It needs `gh` to be logged in.
+  Settings: `CI_WORKFLOW` (default `ci.yml`), `CI_WAIT_SECONDS` (default `1500`),
+  `CI_POLL_SECONDS` (default `20`).
+
+### 7.6 Cutting a release
+
+> **This is the one script that publishes.** `prepare` pushes a branch. `tag` pushes a tag, and
+> a tag starts the CD workflow, which publishes the images and the GitHub Release. Both show what
+> they will do and ask `Proceed? [y/N]` first, and neither ever pushes `main`.
+
+```bash
+git switch -c release/0.1.1
+scripts/release-tag.sh prepare 0.1.1         # on a branch, never on main
+#   open a pull request, merge it, wait for CI on main
+git switch main && git pull
+scripts/release-tag.sh tag                   # tags the merged commit
+scripts/release-tag.sh tag --skip-ci-check   # leave the CI check to CD's own gate
+```
+
+`prepare <version>` (`0.1.1` or `v0.1.1`) sets `version` in `pyproject.toml`, runs `uv lock`,
+commits `Release <version>` and pushes the branch. `tag` takes the version from `pyproject.toml`,
+checks CI, creates the annotated tag `v<version>` on the merged commit and pushes only the tag.
+The full procedure, the reason for two steps, and what each step refuses to do are in
+[4.4](#44-publishing-a-release).
