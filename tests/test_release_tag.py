@@ -60,6 +60,9 @@ def repo(tmp_path: Path) -> Path:
     remote = tmp_path / "remote.git"
     work = tmp_path / "work"
     git(tmp_path, "init", "--bare", "-q", str(remote))
+    # Point the remote at main whatever this machine's default branch name is (CI runners say
+    # master), or a clone of it would have no HEAD.
+    git(remote, "symbolic-ref", "HEAD", "refs/heads/main")
     git(tmp_path, "init", "-q", str(work))
     git(work, "checkout", "-q", "-b", "main")
     git(work, "remote", "add", "origin", str(remote))
