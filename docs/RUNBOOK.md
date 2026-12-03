@@ -616,17 +616,41 @@ Or in the browser: **Actions → CD → Run workflow**, leaving **Push the image
 
 ### 4.4 Publishing a release
 
-1. Change `version` in `pyproject.toml` (for example `0.1.1`) and run `uv lock` so the lockfile
-   records it (CI fails if they disagree).
-2. Commit and push to `main`, and wait for CI to pass.
-3. Tag and push the tag. It must be `v` plus the exact version:
+1. Make sure everything you want released is already merged into `main` and that CI is green on it.
+2. **Prepare the release on a branch** (the script refuses to run on `main`):
 
    ```bash
-   git tag -a v0.1.1 -m "docmd 0.1.1"
-   git push origin v0.1.1
+   git switch -c release/0.1.1
+   scripts/release-tag.sh prepare 0.1.1
    ```
 
-4. Watch **Actions → CD**. The lite images take roughly 5–10 minutes; the full images take
+   It shows the version being replaced (`0.1.0 → 0.1.1`) and asks `Proceed? [y/N]` before it
+   changes anything. On `y` it sets `version` in `pyproject.toml`, runs `uv lock`, commits both
+   files as `Release 0.1.1`, and pushes **the branch** (never `main`). It does not create the tag.
+3. **Open a pull request and merge it** as usual (`gh pr create --fill`, or on GitHub). CI runs on
+   the merge commit on `main`; wait for it to pass.
+4. **Tag the merged commit** from `main`:
+
+   ```bash
+   git switch main && git pull
+   scripts/release-tag.sh tag
+   ```
+
+   It reads the version from `pyproject.toml`, shows it next to the last release tag, checks
+   that CI passed on this commit (`--skip-ci-check` leaves that to CD's own gate), asks
+   `Proceed? [y/N]`, creates the annotated tag `v0.1.1` and pushes **only the tag**, which
+   starts CD.
+
+   The tag is created after the merge, not on the branch, because a merge produces a commit on
+   `main` that is not the one from your branch; CI and CD's gate look at the commit on `main`, and
+   CD compares the tag with `pyproject.toml` at that commit.
+
+   Both steps refuse to start if something is off (not `X.Y.Z` or not a higher version, wrong
+   branch, uncommitted changes, out of step with the remote, tag already exists, CI not green)
+   and change nothing before the prompt. If a push fails part-way, the script prints the command
+   to finish; it never deletes or resets anything itself.
+
+5. Watch **Actions → CD**. The lite images take roughly 5–10 minutes; the full images take
    longer (about 15–25 minutes) because they download PyTorch and the OCR models.
 
 **Publishing a version that was tagged before CD existed** (such as `v0.1.0`): the tag

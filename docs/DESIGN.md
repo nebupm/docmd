@@ -157,6 +157,7 @@ docmd/
     ├── ci-image-test.sh         # Start a built image via compose, check hardening, smoke test (CI/CD and local)
     ├── export-image.sh          # Image tar for transfer (buildx --output type=docker)
     ├── make-release.sh          # Zip an offline release bundle (windows | macos); built by hand
+    ├── release-tag.sh           # prepare: bump + lock + commit + push a branch; tag: tag merged main, push the tag (starts CD)
     ├── make-starter.sh          # Small starter zip (both OSes, no image); CD attaches it to the GitHub Release
     ├── release-readme-starter.txt   # Plain-text README placed in the starter zip
     ├── release-readme-windows.txt   # Plain-text README placed in the bundle
