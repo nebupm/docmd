@@ -27,6 +27,7 @@ SHELL_SCRIPTS = [
     "make-release.sh",
     "make-starter.sh",
     "release-tag.sh",
+    "run-tests.sh",
     "ci-image-test.sh",
     "require-ci-green.sh",
     "start-mac.command",

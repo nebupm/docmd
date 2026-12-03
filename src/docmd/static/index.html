@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <title>docmd: documents to Markdown</title>
   <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/markdown.js" defer></script>
   <script src="/static/app.js" defer></script>
 </head>
 <body>
@@ -47,9 +48,14 @@
       <section id="preview" class="pane pane-preview is-idle" aria-labelledby="preview-name">
         <div class="pane-head">
           <h2 id="preview-name" class="preview-name">Preview</h2>
-          <button id="copy" class="button quiet" type="button" disabled>Copy Markdown</button>
         </div>
         <pre id="preview-text" class="preview-text scroll" tabindex="0"></pre>
+        <div id="rendered" class="rendered scroll" tabindex="0" hidden></div>
+        <div class="pane-foot" role="toolbar" aria-label="Actions for the selected file">
+          <button id="copy" class="button quiet" type="button" disabled>Copy Markdown</button>
+          <button id="render" class="button quiet" type="button" aria-pressed="false" disabled>Preview</button>
+          <button id="download" class="button quiet" type="button" disabled>Download</button>
+        </div>
       </section>
     </main>
 

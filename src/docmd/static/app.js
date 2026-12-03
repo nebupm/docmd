@@ -54,7 +54,10 @@
     preview: $("preview"),
     previewName: $("preview-name"),
     previewText: $("preview-text"),
+    rendered: $("rendered"),
     copy: $("copy"),
+    render: $("render"),
+    download: $("download"),
     notice: $("notice"),
     announcer: $("announcer"),
   };
@@ -70,6 +73,7 @@
     nextId: 1,
     running: false,
     selectedId: null,
+    view: "raw", // "raw" (the default for every file) or "rendered" (the Preview choice)
     controller: null,
     copyTimer: null,
     noTextHint: NO_TEXT_LITE,
@@ -198,52 +202,47 @@
     };
     buildRow(item);
     state.items.push(item);
+    els.list.scrollTop = 0; // the newest file is on top: make sure it is in view
     return item;
   }
 
+  // A row is one button: choosing a file shows its raw Markdown on the right. Download, Copy
+  // and the formatted Preview live in the right pane and act on the chosen file. New rows go
+  // to the top, so the newest file is always the first one in the list.
   function buildRow(item) {
     const row = document.createElement("li");
     row.className = "file";
+
+    const choose = document.createElement("button");
+    choose.type = "button";
+    choose.className = "file-select";
+    choose.addEventListener("click", () => select(item.id));
 
     const name = document.createElement("span");
     name.className = "file-name";
     name.textContent = item.name;
 
-    const status = document.createElement("p");
+    const status = document.createElement("span");
     status.className = "file-status";
 
-    const actions = document.createElement("div");
-    actions.className = "file-actions";
+    choose.append(name, status);
+    row.append(choose);
+    els.list.prepend(row);
 
-    const preview = document.createElement("button");
-    preview.type = "button";
-    preview.className = "button quiet";
-    preview.textContent = "Preview";
-    preview.setAttribute("aria-label", `Preview ${item.name}`);
-    preview.addEventListener("click", () => select(item.id));
-
-    const download = document.createElement("button");
-    download.type = "button";
-    download.className = "button quiet";
-    download.textContent = "Download";
-    download.setAttribute("aria-label", `Download ${item.name}`);
-    download.addEventListener("click", () => downloadItem(item));
-
-    actions.append(preview, download);
-    row.append(name, status, actions);
-    els.list.append(row);
-
-    item.nodes = { row, status, actions, preview, download, progress: null };
+    item.nodes = { row, choose, status, progress: null };
     renderRow(item);
   }
 
   function renderRow(item) {
-    const { row, status, actions, preview, progress } = item.nodes;
+    const { row, choose, status, progress } = item.nodes;
     row.classList.remove("is-done", "is-warn", "is-error");
     row.classList.toggle("is-selected", state.selectedId === item.id);
 
+    // Only a converted file can be chosen. Other rows stay in the tab order off, but their
+    // status is still read out, and a click on them does nothing.
     const finished = item.status === "done";
-    actions.hidden = !finished;
+    choose.setAttribute("aria-disabled", String(!finished));
+    choose.tabIndex = finished ? 0 : -1;
 
     if (item.status === "queued") {
       status.textContent = "Waiting…";
@@ -271,7 +270,7 @@
       item.nodes.progress = null;
     }
 
-    preview.setAttribute("aria-pressed", String(state.selectedId === item.id));
+    choose.setAttribute("aria-pressed", String(state.selectedId === item.id));
   }
 
   // The toolbar is always on screen, so nothing jumps when the first file arrives. Its
@@ -366,17 +365,132 @@
 
   // --- preview, copy, download ------------------------------------------------------------------
 
+  function selectedItem() {
+    return state.items.find((candidate) => candidate.id === state.selectedId);
+  }
+
+  // Choosing a file always starts with its raw Markdown, whatever view the last one was in.
   function select(id) {
     const item = state.items.find((candidate) => candidate.id === id);
     if (!item || item.status !== "done") return;
     state.selectedId = id;
     els.previewName.textContent = item.outName;
     els.previewText.textContent = item.markdown;
-    els.previewText.scrollTop = 0; // a new file starts at its top, not where the last one was left
     els.preview.classList.remove("is-idle");
     els.copy.disabled = false;
+    els.render.disabled = false;
+    els.download.disabled = false;
     resetCopyButton();
+    setView("raw");
     state.items.forEach(renderRow);
+  }
+
+  // The two views share one pane. The formatted one is built only when it is asked for.
+  function setView(view) {
+    state.view = view;
+    const formatted = view === "rendered";
+    els.rendered.hidden = !formatted;
+    els.previewText.hidden = formatted;
+    els.render.setAttribute("aria-pressed", String(formatted));
+    els.render.title = formatted ? "Back to the raw Markdown" : "Show the formatted preview";
+    els.previewText.scrollTop = 0; // a new file or view starts at its top
+    els.rendered.scrollTop = 0;
+    if (formatted && !window.docmdMarkdown) {
+      showNotice("The formatted preview isn't available. Reload the page and try again.");
+      setView("raw");
+    } else if (formatted) {
+      const item = selectedItem();
+      els.rendered.replaceChildren(...buildBlocks(window.docmdMarkdown.parse(item ? item.markdown : "")));
+    } else {
+      els.rendered.replaceChildren();
+    }
+  }
+
+  // Builds DOM nodes from the parser's tree. Text only ever goes in through createTextNode or
+  // textContent, and a link address is re-checked here, so nothing in a document can become
+  // markup, script or a style.
+  function buildInline(nodes) {
+    return nodes.map((node) => {
+      if (node.t === "text") return document.createTextNode(node.v);
+      if (node.t === "image") {
+        const image = document.createElement("span");
+        image.className = "md-image";
+        image.textContent = node.alt ? `[image: ${node.alt}]` : "[image]";
+        return image;
+      }
+      const tag = { code: "code", strong: "strong", em: "em", link: "a" }[node.t];
+      const element = document.createElement(tag);
+      if (node.t === "code") {
+        element.textContent = node.v;
+      } else {
+        element.append(...buildInline(node.c));
+      }
+      if (node.t === "link") {
+        if (!window.docmdMarkdown.isSafeUrl(node.href)) return document.createTextNode(element.textContent);
+        element.setAttribute("href", node.href);
+        element.setAttribute("target", "_blank");
+        element.setAttribute("rel", "noopener noreferrer");
+      }
+      return element;
+    });
+  }
+
+  function buildBlocks(blocks) {
+    return blocks.map((block) => {
+      let element;
+      if (block.type === "heading") {
+        // The page's own headings use h1 and h2, so a document's top heading is an h3.
+        element = document.createElement(`h${Math.min(block.level + 2, 6)}`);
+        element.className = `md-h${block.level}`;
+        element.append(...buildInline(block.inline));
+      } else if (block.type === "paragraph") {
+        element = document.createElement("p");
+        element.append(...buildInline(block.inline));
+      } else if (block.type === "list") {
+        element = document.createElement(block.ordered ? "ol" : "ul");
+        for (const item of block.items) {
+          const li = document.createElement("li");
+          li.append(...buildBlocks(item.blocks));
+          element.append(li);
+        }
+      } else if (block.type === "code") {
+        element = document.createElement("pre");
+        const code = document.createElement("code");
+        code.textContent = block.text;
+        element.append(code);
+      } else if (block.type === "quote") {
+        element = document.createElement("blockquote");
+        element.append(...buildBlocks(block.blocks));
+      } else if (block.type === "table") {
+        element = buildTable(block);
+      } else {
+        element = document.createElement("hr");
+      }
+      return element;
+    });
+  }
+
+  function buildTable(block) {
+    const wrap = document.createElement("div");
+    wrap.className = "md-table";
+    const table = document.createElement("table");
+    const row = (cells, tag, parent) => {
+      const tr = document.createElement("tr");
+      cells.forEach((cell, column) => {
+        const td = document.createElement(tag);
+        if (block.align[column] !== "left") td.className = `is-${block.align[column]}`;
+        td.append(...buildInline(cell));
+        tr.append(td);
+      });
+      parent.append(tr);
+    };
+    const head = document.createElement("thead");
+    row(block.head, "th", head);
+    const body = document.createElement("tbody");
+    block.rows.forEach((cells) => row(cells, "td", body));
+    table.append(head, body);
+    wrap.append(table);
+    return wrap;
   }
 
   function resetCopyButton() {
@@ -408,7 +522,7 @@
   }
 
   async function onCopy() {
-    const item = state.items.find((candidate) => candidate.id === state.selectedId);
+    const item = selectedItem();
     if (!item) return;
     if (await copyText(item.markdown)) {
       els.copy.textContent = "Copied";
@@ -459,7 +573,10 @@
     els.previewText.textContent = "";
     els.preview.classList.add("is-idle");
     els.copy.disabled = true;
+    els.render.disabled = true;
+    els.download.disabled = true;
     resetCopyButton();
+    setView("raw");
     showNotice("");
     renderChrome();
     announce("List cleared.");
@@ -502,6 +619,11 @@
   }
 
   els.copy.addEventListener("click", onCopy);
+  els.render.addEventListener("click", () => setView(state.view === "raw" ? "rendered" : "raw"));
+  els.download.addEventListener("click", () => {
+    const item = selectedItem();
+    if (item) downloadItem(item);
+  });
   els.downloadAll.addEventListener("click", downloadAll);
   els.clear.addEventListener("click", clearList);
 

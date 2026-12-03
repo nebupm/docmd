@@ -83,6 +83,29 @@ class TestRealDocling:
         _, md = convert(fixtures / "sample.html", tmp_path)
         assert "Quarterly Report" in md and "Alpha item" in md
 
+    def test_ampersands_and_angle_brackets_are_written_as_they_are(self, tmp_path: Path) -> None:
+        # Docling's export escapes these as HTML by default ("&amp;"); the lite engine does not.
+        page = tmp_path / "terms.html"
+        page.write_text(
+            "<html><body><h1>Terms &amp; Conditions</h1>"
+            "<p>Fish &amp; Chips, and 3 &lt; 5 &gt; 1.</p></body></html>",
+            encoding="utf-8",
+        )
+        _, md = convert(page, tmp_path)
+        assert "Terms & Conditions" in md and "Fish & Chips" in md
+        assert "3 < 5 > 1" in md
+        assert "&amp;" not in md and "&lt;" not in md and "&gt;" not in md
+
+    def test_a_literal_ampersand_entity_in_the_source_is_not_decoded_twice(
+        self, tmp_path: Path
+    ) -> None:
+        page = tmp_path / "literal.html"
+        page.write_text(
+            "<html><body><p>Write &amp;amp; for an ampersand.</p></body></html>", encoding="utf-8"
+        )
+        _, md = convert(page, tmp_path)
+        assert "Write &amp; for an ampersand." in md  # what the author meant, not "&"
+
     def test_a_memory_error_is_not_disguised_as_a_damaged_file(
         self, fixtures: Path, tmp_path: Path, monkeypatch
     ) -> None:

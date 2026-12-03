@@ -14,6 +14,7 @@ from docmd.engines.base import (
     normalize_images,
     write_markdown,
 )
+from docmd.engines.pdf_text import mostly_empty_pages_warning
 
 log = logging.getLogger(__name__)
 
@@ -56,6 +57,9 @@ class MarkItDownEngine:
         warnings: list[str] = []
         if not text.strip():
             warnings.append(NO_TEXT_WARNING)
+        elif src.suffix.lower() == ".pdf" and (warning := mostly_empty_pages_warning(src)):
+            # Some text was found, but most pages have almost none (scans, or text drawn as shapes).
+            warnings.append(warning)
         write_markdown(dst, text)
         return EngineResult(
             engine=self.name,

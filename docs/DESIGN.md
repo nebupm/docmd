@@ -125,12 +125,14 @@ docmd/
 │   │   ├── __init__.py
 │   │   ├── base.py              # Engine protocol, EngineResult
 │   │   ├── registry.py          # Availability detection, "auto" routing
+│   │   ├── pdf_text.py          # Lite warning: most PDF pages have no text layer
 │   │   ├── markitdown_engine.py
 │   │   ├── pandoc_engine.py
 │   │   └── docling_engine.py
 │   └── static/
 │       ├── index.html
 │       ├── app.js
+│       ├── markdown.js          # Markdown to an object tree for the formatted Preview (no DOM, no HTML)
 │       ├── app.css
 │       └── fonts/               # Self-hosted woff2 files
 ├── tests/
@@ -215,11 +217,11 @@ class EngineResult:
 
 ### 6.2 Engines
 
-**MarkItDown** (always present). Call it on the local temp file, never on a URL. Construct it with plugins disabled. Do not enable any LLM or Azure Document Intelligence integrations; those would send content off-machine. Check how the current release handles embedded images (it may emit truncated data URIs or placeholders) and normalize the output so image references are either omitted or replaced with a clear placeholder such as `![image](image-1)`. Image extraction is a later enhancement (section 13). Every image reference, whether Markdown syntax or a raw HTML `<img>` tag (Pandoc emits these for sized images), becomes `![alt](image-N)`, with `alt` defaulting to `image`. A document that yields no text still succeeds, with a "No text was found" warning. MarkItDown does not raise on a PDF with a valid header but a garbage body; it returns the raw text, so magic-byte validation is the main defence against bad PDFs.
+**MarkItDown** (always present). Call it on the local temp file, never on a URL. Construct it with plugins disabled. Do not enable any LLM or Azure Document Intelligence integrations; those would send content off-machine. Check how the current release handles embedded images (it may emit truncated data URIs or placeholders) and normalize the output so image references are either omitted or replaced with a clear placeholder such as `![image](image-1)`. Image extraction is a later enhancement (section 13). Every image reference, whether Markdown syntax or a raw HTML `<img>` tag (Pandoc emits these for sized images), becomes `![alt](image-N)`, with `alt` defaulting to `image`. A document that yields no text still succeeds, with a "No text was found" warning. MarkItDown does not raise on a PDF with a valid header but a garbage body; it returns the raw text, so magic-byte validation is the main defence against bad PDFs. For `.pdf` it also counts, per page, the characters of real text (`engines/pdf_text.py`, first 20 pages only): when more than half the pages have fewer than 25 non-blank characters, the result carries a warning that the pages may be scans or built from images or shapes and that the full version can read them with OCR. A PDF can have a few words of text (a footer) while its content is drawn as shapes, which a whole-document "no text" check cannot see. The check only warns, never fails a conversion, and returns no opinion if the file cannot be read.
 
 **Pandoc** (optional; present in both images). Invoked as a subprocess: `pandoc -f <fmt> -t gfm --wrap=none <src> -o <dst>`. Available when `shutil.which("pandoc")` finds it. Used automatically for ODT, EPUB, and RTF, and selectable for DOCX and HTML. Runs with `--sandbox` so it cannot read other local files or fetch URLs, and empty anchor spans are stripped from its output.
 
-**Docling** (optional; "full" image only). Available when `import docling` succeeds **and** its model directory exists (`DOCLING_ARTIFACTS_PATH`, default `~/.cache/docling/models`), so a machine with the package but no models never silently downloads anything. Handles PDF, DOCX, PPTX, HTML, and images (PNG, JPEG, TIFF). Layout analysis and table structure are on, and OCR is on (RapidOCR, running on ONNX Runtime, with the default English and Chinese models; other languages are not configured). It runs on the CPU with at most four threads and with remote services and external plugins off. Picture classification, picture description, and code and formula enrichment are off (their defaults), so those models are not shipped. Docling's `<!-- image -->` placeholders are rewritten to the same numbered image placeholders the other engines use. A page that still yields no text produces a warning saying so "even after OCR". Models are baked into the image at build time (layout, TableFormer and OCR only; 397 MB) so no runtime downloads occur, and the engine sets `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` so a missing model fails instead of reaching for the network. Model licences and attribution are in `licenses/THIRD-PARTY-MODELS.md`.
+**Docling** (optional; "full" image only). Available when `import docling` succeeds **and** its model directory exists (`DOCLING_ARTIFACTS_PATH`, default `~/.cache/docling/models`), so a machine with the package but no models never silently downloads anything. Handles PDF, DOCX, PPTX, HTML, and images (PNG, JPEG, TIFF). Layout analysis and table structure are on, and OCR is on (RapidOCR, running on ONNX Runtime, with the default English and Chinese models; other languages are not configured). It runs on the CPU with at most four threads and with remote services and external plugins off. Picture classification, picture description, and code and formula enrichment are off (their defaults), so those models are not shipped. Docling's `<!-- image -->` placeholders are rewritten to the same numbered image placeholders the other engines use. A page that still yields no text produces a warning saying so "even after OCR". Models are baked into the image at build time (layout, TableFormer and OCR only; 397 MB) so no runtime downloads occur, and the engine sets `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` so a missing model fails instead of reaching for the network. Model licences and attribution are in `licenses/THIRD-PARTY-MODELS.md`. Its Markdown is exported with `escape_html=False`: Docling's default writes `&` as `&amp;` and `<` `>` as `&lt;` `&gt;`, which the other engines do not, so the output would differ between images for the same text.
 
 > **Windows/amd64 note:** `shutil.which("pandoc")` finds `pandoc.exe` on Windows natively, so availability detection works unchanged outside the container. Never shell out through `sh -c`; always pass an argument list to `subprocess` / `asyncio.create_subprocess_exec`.
 
@@ -374,27 +376,27 @@ Two panes side by side that fill the window. The page itself does not scroll on 
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │ docmd                                                    Engine  [ Auto ▾ ] │
 │ ┌───────────────────────────────────┐ ┌───────────────────────────────────┐ │
-│ │ [Download all as .zip] Clear list │ │ report.md              Copy Markdown│ │
+│ │ [Download all as .zip] Clear list │ │ report.md                         │ │
 │ │ ┌┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┐│ │───────────────────────────────────│ │
 │ │ ┊ Drop documents here, or choose  ┊│ │ # Quarterly report                ▲│ │
 │ │ ┊ PDF, Word, ... · up to 50 MB    ┊│ │                                   █│ │
 │ │ └┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┘│ │ Revenue grew steadily ...         █│ │
-│ │ ▌report.pdf   Converted in 2.1 s ▲│ │ ...                                │ │
-│ │ ▌             Preview  Download  █│ │                                   ▼│ │
-│ │  deck.pptx    Converting…         ▼│ │                                    │ │
-│ │  notes.doc    .doc isn't supported.│ │                                    │ │
+│ │  notes.doc    .doc isn't supported.│ │ ...                                │ │
+│ │  deck.pptx    Converting…         ▲│ │                                   ▼│ │
+│ │ ▌report.pdf   Converted in 2.1 s  █│ │───────────────────────────────────│ │
+│ │  older.docx   Converted in 1.4 s  ▼│ │ [Copy Markdown] [Preview] [Download]│ │
 │ └───────────────────────────────────┘ └───────────────────────────────────┘ │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Left pane, "Files":** a toolbar with **Download all as .zip** and **Clear list** at the top, then a compact drop zone, then the file list. Only the list scrolls, so the toolbar and drop zone stay in view however many files are loaded. The row being previewed is highlighted.
-- **Right pane, "Preview":** the file name and **Copy Markdown** are fixed at the top; only the Markdown scrolls. Choosing another file shows it from its top.
+- **Left pane, "Files":** toolbar **Download all as .zip** and **Clear list** at the top, a compact drop zone, then the file list. Only the list scrolls, so the toolbar and drop zone stay in view however many files are loaded. **New files go to the top** (strict newest first: the last file added is the first row; conversion still runs in the order the files were added). Each row is **one button**: choosing a converted file shows its raw Markdown on the right, and the chosen row is highlighted. Rows that are waiting, converting or failed show their status and cannot be chosen. There are no per-row Preview or Download buttons.
+- **Right pane, "Preview":** the file name on top, then the content, then three choices in a bar that stays in view under the content: **Copy Markdown**, **Preview** and **Download**. Only the content scrolls. Choosing a file always starts with the **raw** Markdown, the one default, even if the previous file was being shown formatted. **Preview** is a toggle (`aria-pressed`) that switches to a formatted view of the Markdown and back; **Download** saves the chosen file. The formatted view is built by `static/markdown.js`, a parser that returns a plain object tree (headings, paragraphs, bold, italic, code, links, images as a placeholder, nested lists, tables, fenced code, quotes, rules), and `app.js` turns the tree into DOM nodes with `createElement` and `textContent`. Converted text and file names are untrusted and the page's CSP forbids inline script and style, so there is no raw-HTML support (a tag in the source is shown as text), a link is kept only for `http`, `https` and `mailto` addresses and opens with `rel="noopener noreferrer"`, and the parser has no access to the page. Anything it does not recognise stays as text, so nothing is dropped.
 - **Always present:** both panes and the toolbar are on screen from the start so nothing jumps when the first file arrives. The buttons are disabled (not hidden) while there is nothing for them to act on, and each pane shows a short hint ("No files yet. Converted files appear here.", "Select a converted file to preview its Markdown here.").
 - **Scroll bars are always visible.** macOS hides overlay scroll bars until you scroll, which hides the fact that there is more to see. The scroll areas use a styled WebKit scroll bar, which Chrome and Safari draw permanently. The standard `scrollbar-width` and `scrollbar-color` properties are used only where that is unsupported (Firefox), because setting them in Chrome switches the styled bar off.
 - **Bounded heights.** Scrolling inside a pane only works if every box from the window down to the scroller has a bounded height: the app is `100dvh` and a flex column, the panes grid has one row of exactly the remaining space (`minmax(0, 1fr)`), and every flex or grid child that holds a scroller has `min-height: 0`. Without that, the content makes the page taller and the toolbar scrolls away again.
-- **Narrow or short windows** (under 800 px wide or 520 px tall): the panes stack, the files pane first with its toolbar at the top, the page scrolls, and each pane keeps its own height limit and scroll bar. In a files pane narrower than 26 rem (a container query) each row's Preview and Download buttons move below the file name. It stays usable at 360 px with no horizontal scrolling.
+- **Narrow or short windows** (under 800 px wide or 520 px tall): the panes stack, the files pane first with its toolbar at the top, the page scrolls, and each pane keeps its own height limit and scroll bar. It stays usable at 360 px with no horizontal scrolling.
 
-Behavior: files are converted one request per file (sequentially from the client) so each row shows its own status. Results are kept in memory in the page; "Download all as .zip" sends them to `/api/bundle`. The preview shows raw Markdown in v1; a rendered toggle is a later enhancement.
+Behavior: files are converted one request per file (sequentially from the client) so each row shows its own status. Results are kept in memory in the page; "Download all as .zip" sends them to `/api/bundle`. The preview shows the raw Markdown by default, with a formatted view one click away (section 10.2).
 
 ### 10.3 Visual tokens
 

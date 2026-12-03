@@ -18,6 +18,7 @@ Status: all phases (0-7) are implemented; see `docs/PLAN.md` for what was measur
 ```bash
 uv sync                                   # install deps
 uv run pytest -q                          # tests
+scripts/run-tests.sh [stage...]            # staged runner (lint unit ui pdf docling image); no stage lists them; see docs/RUNBOOK.md section 8
 uv run ruff check . && uv run ruff format .
 uv run uvicorn docmd.main:create_app --factory --port 8080   # run natively
 uv run python tests/make_fixtures.py      # regenerate fixtures

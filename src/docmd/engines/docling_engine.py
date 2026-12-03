@@ -90,7 +90,9 @@ class DoclingEngine:
                 },
             )
             result = converter.convert(src)
-            markdown = result.document.export_to_markdown()
+            # escape_html defaults to True, which writes "&" as "&amp;" and "<" as "&lt;" in the
+            # output. The MarkItDown engine writes them as they are, and so does this one.
+            markdown = result.document.export_to_markdown(escape_html=False)
         except MemoryError:
             raise  # the worker reports this as a memory problem, not a damaged file
         except Exception as exc:
