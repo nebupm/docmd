@@ -285,12 +285,39 @@ body {
 }
 
 .file {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 0.25rem 1rem;
-  align-items: start;
-  padding: 0.75rem 0.75rem 0.75rem 1rem;
   border-bottom: 1px solid var(--rule);
+}
+
+/* The whole entry is one button: choosing it shows the file on the right. */
+.file-select {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0.75rem 0.75rem 0.75rem 1rem;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  cursor: pointer;
+}
+
+.file-select:hover {
+  background: var(--tint);
+}
+
+.file-select:focus-visible {
+  outline: 3px solid var(--blueprint);
+  outline-offset: -3px;
+}
+
+.file-select[aria-disabled="true"] {
+  cursor: default;
+}
+
+.file-select[aria-disabled="true"]:hover {
+  background: transparent;
 }
 
 .file.is-selected {
@@ -299,14 +326,14 @@ body {
 }
 
 .file-name {
-  grid-column: 1;
+  display: block;
   font-weight: 700;
   overflow-wrap: anywhere;
 }
 
 .file-status {
-  grid-column: 1;
-  margin: 0;
+  display: block;
+  margin: 0.25rem 0 0;
   color: var(--graphite);
 }
 
@@ -335,17 +362,9 @@ body {
   content: "\00d7";
 }
 
-.file-actions {
-  grid-column: 2;
-  grid-row: 1 / span 2;
-  display: flex;
-  gap: 0.25rem;
-  align-self: center;
-}
-
 .progress {
-  grid-column: 1 / -1;
   height: 3px;
+  margin: 0 1rem 0.6rem;
   overflow: hidden;
   background: var(--rule);
   border-radius: 2px;
@@ -366,19 +385,6 @@ body {
   }
   to {
     transform: translateX(300%);
-  }
-}
-
-/* When the files pane is narrow the Preview and Download buttons move below the name. */
-@container files (max-width: 26rem) {
-  .file {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .file-actions {
-    grid-column: 1;
-    grid-row: auto;
-    align-self: start;
-    margin-left: -0.5rem;
   }
 }
 
@@ -444,6 +450,157 @@ body {
   font-family: var(--font-ui);
 }
 
+/* The choices for the selected file sit under its content and stay in view while it scrolls. */
+.pane-foot {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border-top: 1px solid var(--rule);
+}
+
+.pane-foot .button.quiet {
+  border-color: var(--rule);
+}
+
+.pane-foot .button.quiet:hover:not(:disabled),
+.pane-foot .button[aria-pressed="true"] {
+  border-color: var(--blueprint);
+}
+
+.preview-text[hidden],
+.rendered[hidden] {
+  display: none;
+}
+
+/* The formatted view of the Markdown (built from DOM nodes by app.js). */
+.rendered {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 1rem 1.25rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  background: var(--paper);
+}
+
+.rendered > :first-child {
+  margin-top: 0;
+}
+
+.rendered h3,
+.rendered h4,
+.rendered h5,
+.rendered h6 {
+  margin: 1.4em 0 0.5em;
+  line-height: 1.25;
+}
+
+.rendered .md-h1 {
+  font-size: 1.5rem;
+}
+.rendered .md-h2 {
+  font-size: 1.25rem;
+}
+.rendered .md-h3 {
+  font-size: 1.1rem;
+}
+.rendered .md-h4,
+.rendered .md-h5,
+.rendered .md-h6 {
+  font-size: 1rem;
+}
+
+.rendered p,
+.rendered ul,
+.rendered ol,
+.rendered pre,
+.rendered blockquote {
+  margin: 0 0 0.9em;
+}
+
+.rendered ul,
+.rendered ol {
+  padding-left: 1.5rem;
+}
+
+.rendered li > p {
+  margin: 0;
+}
+
+.rendered code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  padding: 0.1em 0.3em;
+  background: var(--tint);
+  border-radius: 3px;
+}
+
+.rendered pre {
+  padding: 0.75rem 1rem;
+  overflow-x: auto;
+  background: var(--tint);
+  border-radius: 4px;
+}
+
+.rendered pre code {
+  padding: 0;
+  background: none;
+}
+
+.rendered blockquote {
+  padding: 0.1rem 1rem;
+  color: var(--graphite);
+  border-left: 4px solid var(--rule);
+}
+
+.rendered hr {
+  border: 0;
+  border-top: 1px solid var(--rule);
+  margin: 1.2rem 0;
+}
+
+.rendered a {
+  color: var(--blueprint);
+  text-underline-offset: 3px;
+}
+
+.rendered .md-image {
+  color: var(--graphite);
+  font-style: italic;
+}
+
+.rendered .md-table {
+  max-width: 100%;
+  margin: 0 0 1em;
+  overflow-x: auto;
+}
+
+.rendered table {
+  border-collapse: collapse;
+  font-size: 0.95em;
+}
+
+.rendered th,
+.rendered td {
+  padding: 0.4rem 0.7rem;
+  text-align: left;
+  vertical-align: top;
+  border: 1px solid var(--rule);
+}
+
+.rendered th {
+  background: var(--tint);
+  font-weight: 700;
+}
+
+.rendered .is-right {
+  text-align: right;
+}
+.rendered .is-center {
+  text-align: center;
+}
+
 .pane-preview.is-idle .preview-name {
   color: var(--graphite);
 }
@@ -480,7 +637,8 @@ body {
   .pane-preview {
     min-height: 14rem;
   }
-  .preview-text {
+  .preview-text,
+  .rendered {
     flex: none;
     max-height: 60vh;
   }

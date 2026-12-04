@@ -25,6 +25,12 @@ machine-readable spec is served at `/openapi.json`.
 5. [Running from source and development](#5-running-from-source-and-development)
 6. [Privacy and security](#6-privacy-and-security)
 7. [Script reference](#7-script-reference)
+8. [Running the tests](#8-running-the-tests)
+   ([stages](#82-the-stages) · [one test](#84-running-less-one-file-one-test-one-idea) ·
+   [Docling](#85-the-docling-stage-step-by-step) · [reading results](#86-reading-the-results) ·
+   [test map](#87-what-each-test-file-covers) · [before you push](#89-before-you-push) ·
+   [problems](#811-common-problems))
+9. [Git hooks: lint before commit and push](#9-git-hooks-lint-before-commit-and-push)
    ([launchers](#71-launchers-start-and-stop) · [smoke tests](#72-smoke-tests) ·
    [images](#73-building-and-exporting-images) · [downloads](#74-making-the-downloads) ·
    [CI helpers](#75-testing-an-image-and-the-ci-gate) · [releasing](#76-cutting-a-release))
@@ -512,7 +518,7 @@ lint failure skips them): that is the price of finishing sooner when everything 
 
 | Stage | Job | What it checks |
 |---|---|---|
-| 1 | **Lint and format** | `ruff check` (the coding standard: pycodestyle, pyflakes, import order, bugbear, pyupgrade, simplifications), `ruff format --check`, `uv lock --check` (lockfile matches `pyproject.toml`), `hadolint` (Dockerfile), `shellcheck` (shell scripts), `actionlint` (these workflows), `docker compose config` |
+| 1 | **Lint and format** | Runs the git hooks in `.pre-commit-config.yaml` over the whole tree, for both stages: `ruff check`, `ruff format --check`, `uv lock --check`, `shellcheck` (commit stage) and `hadolint`, `actionlint`, `docker compose config` (push stage). The rules live only in that file; see [section 9](#9-git-hooks-lint-before-commit-and-push) |
 | 2 | **Tests (ubuntu-latest)** | The whole `pytest` suite on Linux. Required. |
 | 2 | **Tests (windows-latest)** | The same suite on Windows. Informational for now: a failure is shown on this job but does not fail the run or stop the image test. Make it required by removing `continue-on-error: true` from the job once it has been seen green. |
 | 2 | **Image smoke test (lite)** | Builds the lite image, starts it through `compose.yaml` with its real hardening, checks it runs as a non-root user with a read-only filesystem and dropped capabilities, and runs `scripts/smoke.sh` against it (every sample file, a batch and a bundle). |
@@ -708,13 +714,16 @@ uv run ruff check . && uv run ruff format --check .
 uv lock --check
 uv run pytest -q
 shellcheck scripts/*.sh scripts/*.command   # needs shellcheck (brew install shellcheck)
+# or run every lint check exactly as CI does (needs Docker for the push stage):
+uvx pre-commit run --all-files && uvx pre-commit run --all-files --hook-stage pre-push
 
 docker compose build                          # build the lite image
 scripts/ci-image-test.sh lite                 # the CI/CD image test (use `full` for the full image)
 ```
 
 `scripts/ci-image-test.sh` uses its own compose project name and port (18080), so it does not
-disturb a docmd you already have running.
+disturb a docmd you already have running. `scripts/run-tests.sh` runs these in named stages and
+explains them: see [section 8](#8-running-the-tests).
 
 ### 4.7 CI/CD troubleshooting
 
@@ -752,7 +761,7 @@ browser (and build the image if there is no bundled image file).
 
 ```bash
 uv sync                                                     # install dependencies
-uv run pytest -q                                            # tests
+uv run pytest -q                                            # tests (or: scripts/run-tests.sh, section 8)
 uv run ruff check . && uv run ruff format .                 # lint and format
 uv run uvicorn docmd.main:create_app --factory --port 8080  # run without a container
 uv run python tests/make_fixtures.py                        # regenerate the test fixtures
@@ -805,6 +814,8 @@ means the script changes nothing outside this computer; the two exceptions are m
 | [`make-release.sh`](#74-making-the-downloads), [`make-starter.sh`](#74-making-the-downloads) | Maintainers | Build the offline bundle and the starter zip | No |
 | [`ci-image-test.sh`](#75-testing-an-image-and-the-ci-gate) | Maintainers, CI, CD | Start a built image with its real hardening and check it | No |
 | [`require-ci-green.sh`](#75-testing-an-image-and-the-ci-gate) | CD, `release-tag.sh` | Check that CI passed on a commit | **Reads** from GitHub |
+| [`lint-docker.sh`](#78-lint-checks-that-need-docker) | Git hooks (push stage), CI | Run `hadolint`, `actionlint`, `docker compose config` with pinned tool images | Only to pull the tool image the first time |
+| [`run-tests.sh`](#77-running-the-tests) | Maintainers | Run the tests in named stages, printing each command | No (only what a stage needs: Docker for `image`) |
 | [`release-tag.sh`](#76-cutting-a-release) | Maintainers | Prepare a release branch, then tag the merged commit | **Pushes** a branch and a tag; the tag starts CD, which publishes |
 
 ### 7.1 Launchers: start and stop
@@ -943,3 +954,317 @@ commits `Release <version>` and pushes the branch. `tag` takes the version from 
 checks CI, creates the annotated tag `v<version>` on the merged commit and pushes only the tag.
 The full procedure, the reason for two steps, and what each step refuses to do are in
 [4.4](#44-publishing-a-release).
+
+### 7.7 Running the tests
+
+```bash
+scripts/run-tests.sh                        # lists the stages; runs nothing
+scripts/run-tests.sh --list                 # every stage with the commands it runs
+scripts/run-tests.sh lint unit ui pdf       # several stages, in this order
+scripts/run-tests.sh all                    # lint, unit, ui, pdf, docling, then a summary
+scripts/run-tests.sh image                  # build the lite image and test it (needs Docker)
+scripts/run-tests.sh unit -- -k release_tag -x          # arguments after -- go to pytest
+scripts/run-tests.sh docling --download-models          # fetch the Docling models (~400 MB)
+scripts/run-tests.sh unit --dry-run         # print the commands without running them
+```
+
+Stages: `lint`, `hooks`, `unit`, `ui`, `pdf`, `docling`, `image`. Each command is printed before it runs
+(`+ uv run pytest -q -rs`). A stage that cannot run because Node, Docker or the Docling models are
+missing is reported as `NOT RUN` with the reason, and the exit status is 1, so a stage never passes
+by doing nothing. Nothing is downloaded unless `--download-models` is given. Exit status `0` means
+every stage passed; `2` means bad arguments. The full guide, including how to read the results, is
+[section 8](#8-running-the-tests).
+
+### 7.8 Lint checks that need Docker
+
+```bash
+scripts/lint-docker.sh hadolint      # the Dockerfile
+scripts/lint-docker.sh actionlint    # the GitHub Actions workflows
+scripts/lint-docker.sh compose       # compose.yaml is valid
+```
+
+The push-stage hooks call this script, so the tool versions are pinned in one place (the two
+`*_IMAGE` lines at its top). If Docker is not installed or not running the check **fails** with a
+message rather than passing by doing nothing. Exit status `2` means an unknown check name.
+
+## 8. Running the tests
+
+A guide to running, reading and choosing tests. Every command here is also what
+`scripts/run-tests.sh` runs, and it prints each command before it runs it, so you can follow along
+and then type the same thing yourself.
+
+### 8.1 The short version
+
+```bash
+scripts/run-tests.sh                   # lists the stages and runs nothing
+scripts/run-tests.sh --list            # the stages, with the exact commands each one runs
+scripts/run-tests.sh lint unit ui pdf  # what to run before you push (see 8.9)
+scripts/run-tests.sh all               # lint, unit, ui, pdf and docling, then a summary
+scripts/run-tests.sh unit --dry-run    # show what would run, without running it
+```
+
+Needs [uv](https://docs.astral.sh/uv/) and a first `uv sync`. The stages below add Node, Docker
+or the Docling models only when you ask for them, and a stage that cannot run says so (8.6).
+
+### 8.2 The stages
+
+| Stage | Command it runs | What it tells you |
+|---|---|---|
+| `lint` | `uvx pre-commit@4.7.0 run --all-files --show-diff-on-failure` (the commit-stage hooks: `ruff check`, `ruff format --check`, `uv lock --check`, `shellcheck`) | The code follows the style rules, the lockfile matches `pyproject.toml`, and the shell scripts have no common mistakes. The same file and version CI uses ([section 9](#9-git-hooks-lint-before-commit-and-push)). The first run downloads the hook tools. |
+| `hooks` | `uvx pre-commit@4.7.0 run --all-files --hook-stage pre-push --show-diff-on-failure` (the push-stage hooks: `hadolint`, `actionlint`, `docker compose config`) | The Dockerfile, the workflows and `compose.yaml` pass their checks. Needs Docker running (`NOT RUN` otherwise). Not part of `all`. |
+| `unit` | `uv run pytest -q -rs` | The whole test suite (about 400 tests). **Tests that need Docling or its models skip themselves**, so a pass here says nothing about the Docling engine (8.6). A minute or two. |
+| `ui` | `uv run pytest -q -rs tests/test_ui.py tests/test_markdown_js.py` | The web page's source-level guarantees (layout, security rules, no inline script) and the Markdown parser behind the formatted Preview, which runs under **Node**. |
+| `pdf` | `uv run pytest -q -rs tests/test_pdf_text.py` | The warning for PDFs whose pages hold no text. Seconds. |
+| `docling` | `uv run --extra docling pytest -q -rs tests/test_docling.py` | The **real** Docling engine: OCR, table layout, and `&` coming out as `&`. Needs the models (8.5). The first run installs Docling and PyTorch into your environment, which is a large download. |
+| `image` | `docker compose build`, `scripts/ci-image-test.sh lite` | The built lite image starts, is locked down (non-root, read-only, no capabilities) and converts every fixture. Minutes, and needs Docker running. Not part of `all`. |
+
+Examples: after changing the page, `scripts/run-tests.sh ui`; after changing the PDF warning,
+`scripts/run-tests.sh pdf`; after changing the Docling engine, `scripts/run-tests.sh docling`.
+You can give several stages, in the order you want them: `scripts/run-tests.sh lint unit`.
+`--dry-run` prints the commands and stops; `--list` does that for every stage.
+
+### 8.3 What the commands are doing
+
+- **`uv run`** runs a command inside the project's own environment (`.venv`), so the right
+  versions of everything are used. `uv sync` first makes sure that environment is up to date.
+- **`ruff check`** looks for mistakes and style problems (the rules are in `pyproject.toml`);
+  **`ruff format --check`** reports files that are not formatted, without changing them. Fix
+  both at once with `uv run ruff check --fix . && uv run ruff format .`.
+- **`uv lock --check`** fails if `pyproject.toml` and `uv.lock` disagree, which CI also checks.
+- **`pytest -q -rs`**: `-q` is quiet (one dot per passing test), and `-rs` adds a list of every
+  skipped test with the reason, which is how you notice what did not really run.
+- **`uvx pre-commit run --all-files`** is the `lint` stage: it runs the commit-stage git hooks over
+  every file, using the same `.pre-commit-config.yaml` and pre-commit version as CI. The `hooks`
+  stage adds `--hook-stage pre-push`, which runs the checks that need Docker (`hadolint` for the
+  Dockerfile, `actionlint` for the workflows, `docker compose config`). To run one of those alone:
+
+  ```bash
+  scripts/lint-docker.sh hadolint
+  scripts/lint-docker.sh actionlint
+  scripts/lint-docker.sh compose
+  ```
+
+  See [section 9](#9-git-hooks-lint-before-commit-and-push).
+
+### 8.4 Running less: one file, one test, one idea
+
+Run these directly, or after `--` through the script (`scripts/run-tests.sh unit -- -k release_tag -x`;
+only one pytest stage at a time).
+
+```bash
+uv run pytest tests/test_pdf_text.py                     # one file
+uv run pytest tests/test_ui.py::test_new_files_go_to_the_top_of_the_list   # one test
+uv run pytest -k "release_tag and prepare"               # tests whose name matches
+uv run pytest -x                                         # stop at the first failure
+uv run pytest --lf                                       # only what failed last time
+uv run pytest -vv tests/test_ui.py                       # one line per test, full diffs
+uv run pytest -s tests/test_runner.py                    # show print output as it happens
+uv run pytest --durations=10                             # the ten slowest tests
+uv run pytest --collect-only -q | tail -3                # list the tests, run none
+uv run pytest -m real_docling                            # only the tests with that marker
+```
+
+### 8.5 The Docling stage, step by step
+
+The Docling tests need two things the plain suite does not have: the `docling` extra (Docling and
+PyTorch) and its model files (about 400 MB). Neither is installed or downloaded by accident.
+
+1. See what would happen: `scripts/run-tests.sh docling --dry-run`.
+2. Download the models once, on request: `scripts/run-tests.sh docling --download-models`. This
+   runs `uv run --extra docling docling-tools models download layout tableformer rapidocr` into
+   `~/.cache/docling/models` (or `$DOCLING_ARTIFACTS_PATH`).
+3. From then on: `scripts/run-tests.sh docling`.
+
+Without the models the stage stops with `NOT RUN` and prints the command above. The engine
+itself behaves the same way: with the package but no models it reports itself unavailable and
+never downloads anything.
+
+### 8.6 Reading the results
+
+A run ends with a summary line such as `415 passed, 10 skipped in 81.35s`.
+
+| Mark | Meaning |
+|---|---|
+| `.` | passed |
+| `F` | a test **failed**: an assertion was wrong |
+| `E` | an **error** before or after the test body (a fixture could not be set up) |
+| `s` | **skipped**: not run. `-rs` lists the reason for each |
+
+**A green run can still skip things.** A pass means "nothing that ran failed", not "everything
+was checked". Read the `SKIPPED` lines:
+
+| Skip reason | What it means | To make it run |
+|---|---|---|
+| `Docling or its models are not installed` | The Docling tests (marker `real_docling`) did not run. | The `docling` stage (8.5) |
+| `pandoc not installed` | The ODT, RTF and EPUB conversions did not run. | `brew install pandoc` |
+| `node is not installed` | The Markdown parser tests did not run. | `brew install node` (the `ui` stage refuses to pass without it) |
+| `jq not available`, `bash or zip missing` | The CI-gate and starter-zip script tests did not run. | `brew install jq zip` |
+| bash or git tests on Windows | The release and script tests need bash. | Run them on macOS, Linux or WSL |
+
+A stage that cannot run at all is reported in the final summary:
+
+```
+== summary
+  lint     passed
+  unit     passed
+  ui       NOT RUN: node is not installed. The Markdown parser tests run under Node; ...
+  docling  NOT RUN: The Docling models are not in /Users/you/.cache/docling/models. Download them ...
+```
+
+`NOT RUN` and `FAILED` both make the script exit with status 1 (`echo $?` shows it), which is
+what CI and `&&` chains look at.
+
+**Reading a failure.** pytest prints one block per failing test. This one is real (a test that
+set up a git repository on a machine whose default branch was `master`):
+
+```
+______ test_tag_refuses_when_the_tag_exists_on_the_remote_only ______
+
+    other = repo.parent / "other"
+    git(repo.parent, "clone", "-q", str(remote_of(repo)), str(other))
+>   git(other, "tag", "v0.2.0")                              <- the line that failed
+
+tests/test_release_tag.py:405:                               <- where
+E   AssertionError: git tag v0.2.0 failed: fatal: Failed to resolve 'HEAD' as a valid ref.
+                                                             <- why: the "E" lines
+```
+
+Read it bottom-up: the `E` lines say what went wrong, `>` marks the line, and the code above it
+shows what the test was doing. Then re-run just that test with `-x -vv` (8.4).
+
+### 8.7 What each test file covers
+
+| File | Covers |
+|---|---|
+| `test_api.py` | The HTTP endpoints through FastAPI's test client: `/healthz`, `/api/info`, conversion, bundles, error shapes |
+| `test_config.py` | Reading and validating settings from the environment |
+| `test_engines.py` | The MarkItDown and Pandoc engines on the sample files, and routing between engines |
+| `test_docling.py` | The Docling engine, image validation and routing. The real-engine tests need 8.5 |
+| `test_pdf_text.py` | The lite engine's warning for PDFs whose pages have no text |
+| `test_validation.py` | Accepting or rejecting an upload: extension, file header, empty and legacy files |
+| `test_uploads.py` | Streaming size limits: an oversized upload is cut off while still arriving |
+| `test_naming.py` | Output file names: valid on Windows, no directory tricks, `.md` extension |
+| `test_runner.py` | The worker process: timeouts, no orphan children, the concurrency limit, errors without leaks |
+| `test_hardening.py` | Request ids, behaviour under load, and the shipped `.env.example` |
+| `test_ui.py` | The page's source: layout, scroll areas, security headers, no inline script, the selectable rows and the right-hand action bar |
+| `test_markdown_js.py` | The Markdown parser behind the formatted Preview, run under Node |
+| `test_scripts.py` | Static checks of the launchers and scripts (line endings, labels, the starter zip) |
+| `test_run_tests_script.py` | This runner: the stages, the printed commands, the refusals |
+| `test_release_tag.py` | `release-tag.sh` against throwaway git repositories and a local "remote" |
+| `test_pre_commit_config.py` | The lint hooks: every check present, fast ones on commit and Docker ones on push, nothing rewrites files, tools pinned; `lint-docker.sh` with a fake `docker` |
+| `test_require_ci.py` | `require-ci-green.sh` against a fake `gh` |
+| `test_workflows.py` | The CI and CD workflows: pinned actions, least privilege, no credentials, tags only after tests |
+
+`conftest.py` holds what the tests share (for example a fake worker, and a guard so tests never
+load Docling by accident). The sample documents are in `tests/fixtures/`, and `uv run python
+tests/make_fixtures.py` regenerates them.
+
+### 8.8 How the tests avoid the real world
+
+Tests that touch GitHub, git, `uv` or a clock use stand-ins, so they are fast and safe:
+
+- a **fake `gh`** and a **fake `uv`**: small scripts that answer from a list;
+- a **throwaway git repository** with a local bare repository as its "remote" (never GitHub);
+- a **fake worker** and a fake `resource` module for the process and memory tests;
+- **generated files**: small PDFs built in the test, so each page layout is exact.
+
+The part of the UI that builds the page (`app.js`) has no automated test in a browser: `test_ui.py`
+checks its source. After a UI change, check it by eye (8.10).
+
+### 8.9 Before you push
+
+```bash
+scripts/run-tests.sh lint unit ui pdf
+```
+
+Then add what your change touched:
+
+| You changed | Also run |
+|---|---|
+| `engines/docling_engine.py` or anything Docling uses | `scripts/run-tests.sh docling` |
+| `Dockerfile`, `compose.yaml`, the launchers or how the app starts | `scripts/run-tests.sh image` |
+| `.github/workflows/*`, `Dockerfile`, `compose.yaml` | `scripts/run-tests.sh hooks` (needs Docker), and `unit` (it runs `test_workflows.py`) |
+| anything in `static/` | the browser check in 8.10 |
+
+This is what CI does: **lint**, **test-linux** (`unit`, with Pandoc installed) and **image-smoke**
+(`image`) run on every push and pull request; CD runs the image test again before publishing.
+
+### 8.10 Checking the page by eye
+
+The browser behaviour has no automated test, so after a change to `static/`:
+
+```bash
+uv run uvicorn docmd.main:create_app --factory --port 8080     # then open http://localhost:8080
+```
+
+Drop in two or three files from `tests/fixtures/` and check that:
+
+1. the newest file is at the top of the list;
+2. clicking a converted row shows its raw Markdown, and the row is highlighted;
+3. **Preview** switches to the formatted view and back, and choosing another file starts raw again;
+4. **Copy Markdown** and **Download** act on the chosen file, and the left and right panes scroll
+   on their own;
+5. **Clear list** empties both panes and disables the three buttons.
+
+### 8.11 Common problems
+
+| Problem | Cause and fix |
+|---|---|
+| `uv: command not found` | Install uv ([docs.astral.sh/uv](https://docs.astral.sh/uv/)), then `uv sync`. |
+| `unit` is green but the number skipped is high | Read the `SKIPPED` lines (8.6) and install what they name. |
+| `docling` says `NOT RUN` | The models are missing: `scripts/run-tests.sh docling --download-models`. |
+| `ui` says `NOT RUN: node is not installed` | `brew install node`. |
+| `image` says Docker is not running | Open Docker Desktop and wait for the engine, then retry. |
+| `image` fails with a port error | Something is using port 18080. Set `DOCMD_CITEST_PORT=18081` and run again. |
+| Passes on your Mac but fails on CI | Look for something your machine provides by default: a git default branch name, an installed tool, a time zone. The failure's `E` lines say which. |
+| `ruff format --check` fails | Run `uv run ruff format .` and commit the result. |
+
+## 9. Git hooks: lint before commit and push
+
+The lint rules live in one file, `.pre-commit-config.yaml`, run by the
+[pre-commit](https://pre-commit.com) framework. Git runs them on your computer, and CI runs the
+same file over the whole tree, so there is one definition and no second copy to keep in step.
+
+| Stage | When | Checks | Needs |
+|---|---|---|---|
+| commit | `git commit` | `ruff check`, `ruff format --check`, `uv lock --check`, `shellcheck` (about a second or two) | `uv` (and, for shell scripts, nothing else: the `shellcheck` binary comes with the hook) |
+| push | `git push` | `hadolint`, `actionlint`, `docker compose config` | Docker running |
+
+None of the hooks changes a file. A failed `ruff format --check` tells you to run
+`uv run ruff format .` yourself, and line endings are never rewritten (the `.bat` files must stay
+CRLF).
+
+### 9.1 Turning them on (once per clone)
+
+Hooks are not copied by `git clone`, so each person runs this once:
+
+```bash
+uvx pre-commit install        # installs the commit and push hooks into .git/hooks
+```
+
+Run the checks by hand, any time:
+
+```bash
+uvx pre-commit run --all-files                          # commit-stage checks
+uvx pre-commit run --all-files --hook-stage pre-push    # Docker checks
+```
+
+### 9.2 When a hook blocks you
+
+Read its message, fix the problem and commit again. To skip one hook for a single push, for example
+because Docker is not running: `SKIP=hadolint git push`. To skip all hooks once: `git commit
+--no-verify` or `git push --no-verify`.
+
+### 9.3 Why CI still runs them
+
+Hooks are advisory. They are skipped with `--no-verify`, they do not exist in a fresh clone until
+installed, and they do not run for edits made on github.com or by Dependabot. The CI job
+**Lint and format** therefore runs `pre-commit run --all-files` for both stages, using the same
+config, and CD requires CI to be green. Locally the hooks give the fast feedback; CI is the check
+that cannot be bypassed.
+
+### 9.4 Changing a rule or a tool version
+
+Edit `.pre-commit-config.yaml` (or the pinned image tags at the top of `scripts/lint-docker.sh`)
+and nothing else; CI picks it up. External tools are pinned to a release (`rev:`); to update them,
+change the pin and run the checks. `tests/test_pre_commit_config.py` guards the structure.

@@ -18,7 +18,8 @@ STATIC = Path(docmd.__file__).parent / "static"
 HTML = (STATIC / "index.html").read_text(encoding="utf-8")
 JS = (STATIC / "app.js").read_text(encoding="utf-8")
 CSS = (STATIC / "app.css").read_text(encoding="utf-8")
-SOURCES = {"index.html": HTML, "app.js": JS, "app.css": CSS}
+MARKDOWN_JS = (STATIC / "markdown.js").read_text(encoding="utf-8")
+SOURCES = {"index.html": HTML, "app.js": JS, "app.css": CSS, "markdown.js": MARKDOWN_JS}
 
 
 @pytest.fixture
@@ -27,7 +28,7 @@ def client() -> Iterator[TestClient]:
         yield c
 
 
-# --- serving ------------------------------------------------------------------------------
+# --- serving -------------------------------------------------------------------------------
 
 
 def test_index_is_served_at_root(client: TestClient) -> None:
@@ -72,7 +73,7 @@ def test_python_modules_are_not_served(client: TestClient) -> None:
     assert client.get("/static/main.py").status_code == 404
 
 
-# --- security headers ---------------------------------------------------------------------
+# --- security headers ----------------------------------------------------------------------
 
 
 def test_csp_and_hardening_headers_on_ui(client: TestClient) -> None:
@@ -106,7 +107,7 @@ def test_security_headers_also_on_401_and_auth_covers_the_ui() -> None:
         assert c.get("/healthz").status_code == 200
 
 
-# --- source-level guarantees ----------------------------------------------------------------
+# --- source-level guarantees ---------------------------------------------------------------
 
 
 def test_no_external_urls_in_any_static_file() -> None:
@@ -127,6 +128,7 @@ def test_no_unsafe_dom_apis() -> None:
         "new Function",
     ):
         assert banned not in JS, banned
+        assert banned not in MARKDOWN_JS, banned
 
 
 def test_no_inline_handlers_scripts_or_styles() -> None:
@@ -141,6 +143,7 @@ def test_no_inline_handlers_scripts_or_styles() -> None:
 def test_html_only_references_files_that_exist() -> None:
     refs = re.findall(r"""(?:href|src)="(/static/[^"]+)\"""", HTML)
     assert "/static/app.css" in refs and "/static/app.js" in refs
+    assert "/static/markdown.js" in refs
     for ref in refs:
         assert (STATIC / ref.removeprefix("/static/")).is_file(), ref
 
@@ -193,7 +196,7 @@ def test_visual_tokens_match_design(token: str, light: str, dark: str) -> None:
     assert re.search(rf"--{token}:\s*{dark}\b", dark_block, re.IGNORECASE)
 
 
-# --- fonts (self-hosted, SIL OFL) -------------------------------------------------------------
+# --- fonts (self-hosted, SIL OFL) ----------------------------------------------------------
 
 
 def test_font_files_are_self_hosted_and_licensed() -> None:
@@ -236,7 +239,7 @@ def test_errors_show_the_request_id_as_a_reference() -> None:
     assert "Reference:" in JS  # shown so a user can quote it when reporting a problem
 
 
-# --- two-pane layout (files on the left, preview on the right) ---------------------------
+# --- two-pane layout (files on the left, preview on the right) -----------------------------
 
 
 def css_block(selector: str) -> str:
@@ -267,11 +270,12 @@ def test_the_action_buttons_are_at_the_top_of_the_files_pane() -> None:
 
 
 def test_the_buttons_are_disabled_not_hidden_so_the_toolbar_never_moves() -> None:
-    for button_id in ("download-all", "clear", "copy"):
+    for button_id in ("download-all", "clear", "copy", "render", "download"):
         tag = re.search(rf'<button id="{button_id}"[^>]*>', HTML).group(0)
         assert " disabled" in tag and " hidden" not in tag, tag
     assert "els.clear.disabled" in JS and "els.downloadAll.disabled" in JS
     assert "els.copy.disabled" in JS
+    assert "els.render.disabled" in JS and "els.download.disabled" in JS
     assert (
         "els.actions" not in JS and "els.list.hidden" not in JS and "els.preview.hidden" not in JS
     )
@@ -290,9 +294,11 @@ def test_both_panes_scroll_on_their_own_inside_a_bounded_layout() -> None:
     assert "min-height: 0" in css_block(".preview-text") and "flex: 1 1 auto" in css_block(
         ".preview-text"
     )
+    assert "min-height: 0" in css_block(".rendered") and "flex: 1 1 auto" in css_block(".rendered")
     for element in (
         '<ul id="files" class="files scroll"',
         '<pre id="preview-text" class="preview-text scroll"',
+        '<div id="rendered" class="rendered scroll"',
     ):
         assert element in HTML, element
 
@@ -339,6 +345,105 @@ def test_narrow_or_short_windows_stack_the_panes() -> None:
     assert "max-height: 45vh" in block  # the list keeps its own scroll bar
 
 
-def test_file_rows_adapt_to_the_width_of_the_files_pane() -> None:
-    assert "container: files / inline-size" in css_block(".pane-files")
-    assert "@container files (max-width: 26rem)" in CSS
+def function_body(source: str, name: str) -> str:
+    match = re.search(rf"  function {name}\([^)]*\) \{{(.*?)\n  \}}\n", source, re.DOTALL)
+    assert match, f"no function {name}"
+    return match.group(1)
+
+
+# --- the list: newest first, each entry is one selectable row ------------------------------
+
+
+def test_new_files_go_to_the_top_of_the_list() -> None:
+    body = function_body(JS, "buildRow")
+    assert "els.list.prepend(row)" in body and "els.list.append(row)" not in JS
+    assert "els.list.scrollTop = 0" in function_body(JS, "addItem")  # the newest is in view
+    # Converting still goes in the order the files were added.
+    assert "state.items.push(item)" in function_body(JS, "addItem")
+    assert 'state.items.find((item) => item.status === "queued")' in JS
+
+
+def test_each_row_is_one_button_that_selects_the_file() -> None:
+    body = function_body(JS, "buildRow")
+    assert 'choose.className = "file-select"' in body
+    assert 'choose.addEventListener("click", () => select(item.id))' in body
+    assert "choose.append(name, status)" in body  # the name and status are inside the button
+    assert ".file-select {" in CSS and "width: 100%" in css_block(".file-select")
+
+
+def test_only_converted_files_can_be_chosen() -> None:
+    body = function_body(JS, "renderRow")
+    assert 'choose.setAttribute("aria-disabled", String(!finished))' in body
+    assert "choose.tabIndex = finished ? 0 : -1" in body
+    assert 'choose.setAttribute("aria-pressed", String(state.selectedId === item.id))' in body
+    assert 'item.status !== "done"' in function_body(JS, "select")  # a click on others does nothing
+
+
+def test_the_rows_no_longer_have_their_own_preview_and_download_buttons() -> None:
+    for gone in ("file-actions", "downloadItem(item));", 'textContent = "Preview"'):
+        assert gone not in CSS and gone not in function_body(JS, "buildRow"), gone
+    assert "container files" not in CSS and "@container" not in CSS
+
+
+# --- the right pane: content, then three choices -------------------------------------------
+
+
+def test_the_right_pane_shows_the_content_then_three_choices() -> None:
+    order = [
+        HTML.index(marker)
+        for marker in (
+            'id="preview-text"',
+            'id="rendered"',
+            'class="pane-foot"',
+            'id="copy"',
+            'id="render"',
+            'id="download"',
+        )
+    ]
+    assert order == sorted(order), "content first, then Copy Markdown, Preview, Download"
+    foot = HTML[HTML.index('class="pane-foot"') :]
+    labels = re.findall(r"<button [^>]*>([^<]+)</button>", foot)
+    assert labels == ["Copy Markdown", "Preview", "Download"]
+    head = HTML[HTML.index('class="pane-head">', HTML.index("pane-preview")) :].split("</div>")[0]
+    assert "button" not in head  # nothing is left in the header
+    assert 'role="toolbar" aria-label="Actions for the selected file"' in HTML
+    assert ".pane-foot {" in CSS and "flex: none" in css_block(".pane-foot")  # always in view
+
+
+def test_choosing_a_file_always_starts_with_the_raw_view() -> None:
+    assert 'setView("raw")' in function_body(JS, "select")
+    assert 'setView("raw")' in function_body(JS, "clearList")
+    assert 'view: "raw"' in JS
+
+
+def test_preview_is_a_pressed_button_that_toggles_the_formatted_view() -> None:
+    assert re.search(r'<button id="render"[^>]*aria-pressed="false"', HTML)
+    assert 'els.render.addEventListener("click", () => setView(state.view === "raw"' in JS
+    body = function_body(JS, "setView")
+    assert 'els.render.setAttribute("aria-pressed", String(formatted))' in body
+    assert (
+        "els.rendered.hidden = !formatted" in body and "els.previewText.hidden = formatted" in body
+    )
+
+
+def test_download_in_the_right_pane_acts_on_the_chosen_file() -> None:
+    assert re.search(
+        r'els\.download\.addEventListener\("click".*?downloadItem\(item\)', JS, re.DOTALL
+    )
+    assert "selectedItem()" in JS
+
+
+def test_the_formatted_view_is_built_from_dom_nodes_not_html_strings() -> None:
+    assert "createTextNode" in JS and "textContent" in function_body(JS, "buildInline")
+    assert "window.docmdMarkdown.isSafeUrl(node.href)" in function_body(JS, "buildInline")
+    assert 'setAttribute("rel", "noopener noreferrer")' in function_body(JS, "buildInline")
+    assert HTML.index("/static/markdown.js") < HTML.index("/static/app.js")  # loaded first
+    assert "docmdMarkdown" in MARKDOWN_JS and "isSafeUrl" in MARKDOWN_JS
+    assert "innerHTML" not in MARKDOWN_JS and "document." not in MARKDOWN_JS  # no page access
+
+
+def test_the_formatted_view_is_styled_and_scrolls_on_its_own() -> None:
+    for selector in (".rendered table", ".rendered pre", ".rendered blockquote", ".rendered th"):
+        assert f"{selector} {{" in CSS, selector
+    assert "overflow-x: auto" in css_block(".rendered .md-table")  # wide tables scroll sideways
+    assert ".rendered[hidden]" in CSS  # the hidden view takes no space
