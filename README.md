@@ -22,6 +22,9 @@ program docmd runs inside. Open it once and accept its terms.
 [latest release](https://github.com/nebupm/docmd/releases/latest) and download
 **`docmd-<version>-starter.zip`**. The same file works on Windows and Mac.
 
+The release page also offers **`docmd-<version>-starter-full.zip`**. Choose that one if you need to convert
+scanned PDFs or images (see *Scanned documents* below); otherwise use the first.
+
 **3. Unzip it** into a folder of your own, for example `C:\docmd` or `~/docmd`.
 On Windows, right-click the zip and choose **Extract All** (do not run it from inside the zip).
 
@@ -47,7 +50,8 @@ while idle).
 - **Where do my files go?** Nowhere. Conversion happens inside the container on your
   computer, and nothing is sent out. Details: [Runbook, privacy and security](docs/RUNBOOK.md#6-privacy-and-security).
 - **Scanned documents.** The standard version reads text-based files. To also read scanned
-  PDFs and images (OCR), open the `.env` file in the folder, change `DOCMD_VARIANT=lite` to
+  PDFs and images (OCR), download `docmd-<version>-starter-full.zip` instead, or in a folder you
+  already have open the `.env` file, change `DOCMD_VARIANT=lite` to
   `full` and `DOCMD_IMAGE_TAG=<version>-lite` to `<version>-full`, and start docmd again. It
   downloads about 4 GB once and needs Docker to be given about 6 GB of memory.
 - **Updating.** The download stays on the version it came with. To update, download the

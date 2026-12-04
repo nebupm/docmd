@@ -70,7 +70,7 @@ Docker picks the right architecture for you. The image is published on Docker Hu
 
 | | **Starter zip** (what the README tells users) | **Route A: offline bundle** | **Route B: registry** |
 |---|---|---|---|
-| Where it comes from | The **GitHub Release** for each version, attached by CD (`docmd-<version>-starter.zip`, about 20 KB) | Built by hand with `scripts/make-release.sh` and handed over; not published | Nothing but `compose.yaml`; the image is pulled from Docker Hub |
+| Where it comes from | The **GitHub Release** for each version, attached by CD (`docmd-<version>-starter.zip`, and `-starter-full.zip` for OCR; about 12 KB each) | Built by hand with `scripts/make-release.sh` and handed over; not published | Nothing but `compose.yaml`; the image is pulled from Docker Hub |
 | What is inside | `compose.yaml`, a `.env` that names the image and pins the version, and double-click launchers for **both** Windows and macOS | The image itself (about 200 MB zip) plus launchers, for one OS | A small `compose.yaml` |
 | Needs internet when starting | First start only (the launcher pulls the image) | No | Yes, to pull the image |
 | Starting it | Double-click **Start docmd** | Double-click **Start docmd** | Two commands in a terminal |
@@ -557,9 +557,11 @@ pulls the matching one automatically.
    one holds both architectures. If any variant or architecture fails, no tag moves and users
    keep the previous release.
 4. **release** runs only for a real version tag (never a manual run), after **merge**. It builds
-   `docmd-<version>-starter.zip` with `scripts/make-starter.sh` (lite, pinned to
-   `<version>-lite`), and attaches it with a `SHA256SUMS` file to a GitHub Release named after the
-   tag. It is the only job with `contents: write`, and it holds no registry credentials. The
+   `docmd-<version>-starter.zip` (lite, pinned to `<version>-lite`) and
+   `docmd-<version>-starter-full.zip` (pinned to `<version>-full`, with OCR) with
+   `scripts/make-starter.sh`, and attaches both with one `SHA256SUMS` file to a GitHub Release
+   named after the tag. Lite is the default download; the README points to the full zip for scans.
+   Users can still switch an installed copy by editing `.env` ([3.4](#34-updating-and-rolling-back)). It is the only job with `contents: write`, and it holds no registry credentials. The
    README links to the latest release, so the download is always the newest starter zip.
 
 ### 4.2 One-time setup
@@ -625,6 +627,25 @@ gh run watch                    # follow it
 Or in the browser: **Actions → CD → Run workflow**, leaving **Push the images** unticked.
 
 ### 4.4 Publishing a release
+
+**Day-to-day changes versus releases.** Merging to `main` is not releasing. Only pushing a tag
+`v<version>` publishes: CD runs on version tags or by hand, never on a merge. So small changes
+can be merged as often as you like, and a release is cut when enough has accumulated:
+
+1. Work on a branch and test it locally first: `scripts/run-tests.sh lint unit ui pdf`, plus the
+   stages for what you touched ([8.9](#89-before-you-push)). To try the real thing, run
+   `docker compose build && docker compose up -d && ./scripts/smoke.sh`, or run from source
+   ([section 5](#5-running-from-source-and-development)).
+2. Push the branch and open a pull request. The git hooks ([section 9](#9-git-hooks-lint-before-commit-and-push))
+   run on your commit and push, and CI runs on the pull request.
+3. Merge it. CI runs again on `main`. **Nothing is published**, the version in `pyproject.toml`
+   does not change, and people using the starter zip stay on the last released version, because
+   its `.env` pins `<version>-<variant>`.
+4. When you want to ship what has accumulated, follow the steps below. Optionally rehearse first
+   with a manual CD run ([4.3](#43-doing-a-dry-run-first)), which builds and tests all four
+   images but pushes nothing.
+
+Releasing, step by step:
 
 1. Make sure everything you want released is already merged into `main` and that CI is green on it.
 2. **Prepare the release on a branch** (the script refuses to run on `main`):
@@ -702,7 +723,8 @@ docker buildx imagetools inspect docker.io/deneasta/docmd:lite
 ```
 
 The run's summary page lists the tags that were published. For a version tag, the **GitHub
-Release** also carries `docmd-<version>-starter.zip` and `SHA256SUMS`.
+Release** also carries `docmd-<version>-starter.zip`, `docmd-<version>-starter-full.zip` and
+`SHA256SUMS`.
 
 ### 4.6 Running the same checks yourself
 
@@ -1185,6 +1207,8 @@ Then add what your change touched:
 | `Dockerfile`, `compose.yaml`, the launchers or how the app starts | `scripts/run-tests.sh image` |
 | `.github/workflows/*`, `Dockerfile`, `compose.yaml` | `scripts/run-tests.sh hooks` (needs Docker), and `unit` (it runs `test_workflows.py`) |
 | anything in `static/` | the browser check in 8.10 |
+
+Merging after this does not publish anything; a release is a separate, deliberate step ([4.4](#44-publishing-a-release)).
 
 This is what CI does: **lint**, **test-linux** (`unit`, with Pandoc installed) and **image-smoke**
 (`image`) run on every push and pull request; CD runs the image test again before publishing.

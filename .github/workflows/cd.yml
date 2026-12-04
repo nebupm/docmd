@@ -14,7 +14,7 @@
 #   merge    runs only if every build job passed. Creates the tags and verifies that each one
 #            holds both architectures.
 #   release  for a version tag only: attaches the small starter zip (launchers that download the
-#            image) to a GitHub Release. The one job with write access to the repository.
+#            image; a lite one and a full one) to a GitHub Release. The one job with write access to the repository.
 # So a broken image never becomes a tag: if any variant or architecture fails its tests, no
 # tag moves and users keep the previous release.
 #
@@ -297,14 +297,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Build the starter zip
+      - name: Build the starter zips (lite and full)
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
           ./scripts/make-starter.sh "$REGISTRY/$IMAGE_NAME" "$VERSION" lite
+          ./scripts/make-starter.sh "$REGISTRY/$IMAGE_NAME" "$VERSION" full
           cd release
-          sha256sum "docmd-${VERSION}-starter.zip" > SHA256SUMS
+          sha256sum "docmd-${VERSION}-starter.zip" "docmd-${VERSION}-starter-full.zip" > SHA256SUMS
 
       - name: Publish the release
         env:
@@ -318,9 +319,11 @@ jobs:
             echo
             echo "**Not technical?** Download \`docmd-${VERSION}-starter.zip\` below and follow the README.txt inside it."
             echo
+            echo "**Scanned PDFs and images (OCR)?** Download \`docmd-${VERSION}-starter-full.zip\` instead. It is slower, downloads about 4 GB on first start and needs about 6 GB of memory for Docker."
+            echo
             echo "**Docker users:** \`docker pull ${REGISTRY}/${IMAGE_NAME}:${VERSION}-lite\` (or \`${VERSION}-full\`, which adds OCR for scanned documents)."
           } > "$RUNNER_TEMP/notes.md"
-          files=("release/docmd-${VERSION}-starter.zip" release/SHA256SUMS)
+          files=("release/docmd-${VERSION}-starter.zip" "release/docmd-${VERSION}-starter-full.zip" release/SHA256SUMS)
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release upload "$TAG" "${files[@]}" --clobber   # a re-run of this job
           else

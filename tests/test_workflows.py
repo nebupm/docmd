@@ -310,6 +310,10 @@ def test_cd_release_attaches_the_starter_zip_and_checksum() -> None:
     code = "\n".join(s.get("run", "") for s in steps(release))
     assert "scripts/make-starter.sh" in code and "$REGISTRY/$IMAGE_NAME" in code
     assert "sha256sum" in code and "SHA256SUMS" in code
+    # Both variants are offered: lite is the default download, full adds OCR for scans.
+    assert re.search(r'make-starter\.sh "\$REGISTRY/\$IMAGE_NAME" "\$VERSION" lite', code)
+    assert re.search(r'make-starter\.sh "\$REGISTRY/\$IMAGE_NAME" "\$VERSION" full', code)
+    assert "docmd-${VERSION}-starter.zip" in code and "docmd-${VERSION}-starter-full.zip" in code
     assert "gh release create" in code and "--verify-tag" in code
     assert "--clobber" in code  # a re-run replaces the files instead of failing
     assert "secrets." not in str(release)  # the built-in token is enough
