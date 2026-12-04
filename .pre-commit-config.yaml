@@ -2,7 +2,8 @@
 #
 #   - git, on your machine:  `pre-commit install` once per clone, then they run on every commit
 #     (the fast checks) and every push (the Docker-based checks).
-#   - CI, the "Lint and format" job:  `pre-commit run --all-files` for both stages.
+#   - CI, the "Lint and format" job:  `pre-commit run --all-files` for both stages, then the
+#     `manual` stage (the secret scan of the whole git history).
 #
 # So a rule lives here and nowhere else. Hooks never change your files: they only report, and
 # the fix commands are in docs/RUNBOOK.md section 9. Tests are not hooks (see section 8).
@@ -75,3 +76,23 @@ repos:
         args: [-x]
         types: [file]
         files: ^scripts/.*\.(sh|command)$
+
+  # Secret scanning. pre-commit fetches Go and builds gitleaks itself (the first run takes a minute
+  # or two and needs network; later runs are cached), so nothing is installed by hand.
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      # On commit: scans only what is staged, so a secret is stopped before it enters history.
+      # (It ignores the file list, so `--all-files` does NOT make it scan the whole tree.)
+      - id: gitleaks
+
+      # The same tool over every commit in the repository. It is the `manual` stage, so it never
+      # runs on commit or push; CI runs it (`--hook-stage manual`) because CI has nothing staged,
+      # and the commit-stage hook above would pass there without looking at anything. Needs the full
+      # history: a shallow clone (CI's default) must fetch it first. A reviewed false positive goes
+      # in .gitleaksignore, never in a skipped hook.
+      - id: gitleaks
+        alias: gitleaks-history
+        name: gitleaks (secrets anywhere in the git history)
+        entry: gitleaks git --redact --verbose
+        stages: [manual]

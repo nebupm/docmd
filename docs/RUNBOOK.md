@@ -518,7 +518,7 @@ lint failure skips them): that is the price of finishing sooner when everything 
 
 | Stage | Job | What it checks |
 |---|---|---|
-| 1 | **Lint and format** | Runs the git hooks in `.pre-commit-config.yaml` over the whole tree, for both stages: `ruff check`, `ruff format --check`, `uv lock --check`, `shellcheck` (commit stage) and `hadolint`, `actionlint`, `docker compose config` (push stage). The rules live only in that file; see [section 9](#9-git-hooks-lint-before-commit-and-push) |
+| 1 | **Lint and format** | Runs the git hooks in `.pre-commit-config.yaml` over the whole tree, for both stages: `ruff check`, `ruff format --check`, `uv lock --check`, `shellcheck` and `gitleaks` on the staged changes (commit stage), `hadolint`, `actionlint`, `docker compose config` (push stage) and `gitleaks` over the whole git history (the `manual` stage, which only CI runs). The rules live only in that file; see [section 9](#9-git-hooks-lint-before-commit-and-push) |
 | 2 | **Tests (ubuntu-latest)** | The whole `pytest` suite on Linux. Required. |
 | 2 | **Tests (windows-latest)** | The same suite on Windows. Informational for now: a failure is shown on this job but does not fail the run or stop the image test. Make it required by removing `continue-on-error: true` from the job once it has been seen green. |
 | 2 | **Image smoke test (lite)** | Builds the lite image, starts it through `compose.yaml` with its real hardening, checks it runs as a non-root user with a read-only filesystem and dropped capabilities, and runs `scripts/smoke.sh` against it (every sample file, a batch and a bundle). |
@@ -1251,8 +1251,9 @@ same file over the whole tree, so there is one definition and no second copy to 
 
 | Stage | When | Checks | Needs |
 |---|---|---|---|
-| commit | `git commit` | `ruff check`, `ruff format --check`, `uv lock --check`, `shellcheck` (about a second or two) | `uv` (and, for shell scripts, nothing else: the `shellcheck` binary comes with the hook) |
+| commit | `git commit` | `ruff check`, `ruff format --check`, `uv lock --check`, `shellcheck`, `gitleaks` on the staged changes (about a second or two once installed) | `uv`; the `shellcheck` and `gitleaks` tools are fetched by the hooks (the first run needs network and takes a minute or two) |
 | push | `git push` | `hadolint`, `actionlint`, `docker compose config` | Docker running |
+| manual | CI only, or by hand | `gitleaks` over every commit in the repository | the full git history (`git fetch --unshallow` in a shallow clone) |
 
 None of the hooks changes a file. A failed `ruff format --check` tells you to run
 `uv run ruff format .` yourself, and line endings are never rewritten (the `.bat` files must stay
@@ -1273,6 +1274,12 @@ uvx pre-commit run --all-files                          # commit-stage checks
 uvx pre-commit run --all-files --hook-stage pre-push    # Docker checks
 ```
 
+To scan for secrets anywhere in the history (what CI does):
+
+```bash
+uvx pre-commit run --all-files --hook-stage manual
+```
+
 ### 9.2 When a hook blocks you
 
 Read its message, fix the problem and commit again. To skip one hook for a single push, for example
@@ -1287,7 +1294,24 @@ installed, and they do not run for edits made on github.com or by Dependabot. Th
 config, and CD requires CI to be green. Locally the hooks give the fast feedback; CI is the check
 that cannot be bypassed.
 
-### 9.4 Changing a rule or a tool version
+### 9.4 Secret scanning (gitleaks)
+
+- **On commit** gitleaks scans only what is staged, so a secret is stopped before it enters
+  history. This hook ignores the file list, so `--all-files` does **not** make it scan the whole
+  tree: that is why the history scan is a separate `manual`-stage hook.
+- **In CI** the lint job fetches the full history (`fetch-depth: 0`) and runs the `manual` stage:
+  every commit is scanned, so a secret that was committed and later deleted is still found.
+- **Output is redacted**, so a finding never prints the secret into the log.
+- **If it finds something real:** the secret is already in git (and, once pushed, on GitHub), so
+  deleting the line is not enough. **Rotate the credential first**, then remove it from history if
+  needed.
+- **If it is a false positive** (a made-up value in a test, say): add the finding's fingerprint,
+  printed in the output, to a `.gitleaksignore` file in the repository root, with a comment saying
+  why. Do not skip the hook to get past it.
+- **Limits:** hooks can be bypassed (`--no-verify`) and CI runs only after a push, so CI reports a
+  leak but cannot prevent one. The local hook is what stops it before the push.
+
+### 9.5 Changing a rule or a tool version
 
 Edit `.pre-commit-config.yaml` (or the pinned image tags at the top of `scripts/lint-docker.sh`)
 and nothing else; CI picks it up. External tools are pinned to a release (`rev:`); to update them,

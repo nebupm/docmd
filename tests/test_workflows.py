@@ -111,6 +111,13 @@ def test_ci_lint_runs_the_pre_commit_hooks_for_both_stages_with_a_pinned_tool() 
         assert command.startswith('uvx "pre-commit@$PRE_COMMIT_VERSION" run')
         assert "--all-files" in command  # CI checks the whole tree, not just what changed
     assert re.fullmatch(r"\d+\.\d+\.\d+", str(load("ci.yml")["env"]["PRE_COMMIT_VERSION"]))
+    # The secret scan reads every commit, so it needs them all and its own stage.
+    secrets = next(c for c in commands if "--hook-stage manual" in c)
+    assert (
+        secrets.startswith('uvx "pre-commit@$PRE_COMMIT_VERSION" run') and "--all-files" in secrets
+    )
+    checkout = next(s for s in steps(lint) if str(s.get("uses", "")).startswith("actions/checkout"))
+    assert checkout["with"]["fetch-depth"] == 0  # a shallow clone would scan only the last commit
     # The rules live in .pre-commit-config.yaml, not repeated here (see test_pre_commit_config.py).
     for repeated in ("ruff check", "ruff format", "hadolint", "actionlint", "shellcheck"):
         assert repeated not in " ".join(commands), f"{repeated} is defined twice"

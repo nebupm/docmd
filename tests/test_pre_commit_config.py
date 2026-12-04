@@ -26,19 +26,23 @@ ROOT = Path(__file__).resolve().parent.parent
 CONFIG = yaml.safe_load((ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
 LINT_DOCKER = ROOT / "scripts" / "lint-docker.sh"
 
-FAST = {"ruff-check", "ruff-format", "uv-lock", "shellcheck"}
+FAST = {"ruff-check", "ruff-format", "uv-lock", "shellcheck", "gitleaks"}
 DOCKER = {"hadolint", "actionlint", "compose-config"}
+MANUAL = {"gitleaks-history"}  # the same tool over the whole history; only CI runs it
 
 
 def hooks() -> dict[str, dict[str, Any]]:
-    return {hook["id"]: hook for repo in CONFIG["repos"] for hook in repo["hooks"]}
+    # A hook is addressed by its alias when it has one (the same upstream id can appear twice).
+    return {
+        hook.get("alias", hook["id"]): hook for repo in CONFIG["repos"] for hook in repo["hooks"]
+    }
 
 
 # --- what is checked --------------------------------------------------------------------------
 
 
 def test_every_check_that_ci_used_to_run_is_a_hook() -> None:
-    assert set(hooks()) == FAST | DOCKER
+    assert set(hooks()) == FAST | DOCKER | MANUAL
 
 
 def test_fast_checks_run_on_commit_and_docker_checks_on_push() -> None:
@@ -60,6 +64,19 @@ def test_ruff_and_uv_run_from_the_locked_environment_without_changing_files() ->
     assert "ruff" not in " ".join(  # no second copy of ruff to keep in step with uv.lock
         repo["repo"] for repo in CONFIG["repos"] if repo["repo"] != "local"
     )
+
+
+def test_secret_scan_runs_on_commit_and_over_the_whole_history_in_ci() -> None:
+    h = hooks()
+    assert h["gitleaks"]["id"] == "gitleaks" and "stages" not in h["gitleaks"]  # staged, on commit
+    history = h["gitleaks-history"]
+    assert history["id"] == "gitleaks" and history["stages"] == [
+        "manual"
+    ]  # never on commit or push
+    # The upstream entry says --staged, which in CI (nothing staged) would scan nothing and pass.
+    assert history["entry"].startswith("gitleaks git ") and "--staged" not in history["entry"]
+    assert "--pre-commit" not in history["entry"]  # that mode only looks at uncommitted changes
+    assert "--redact" in history["entry"]  # a finding must not print the secret into the CI log
 
 
 def test_no_hook_rewrites_line_endings_or_whitespace() -> None:

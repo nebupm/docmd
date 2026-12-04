@@ -4,8 +4,8 @@
 # slower, more expensive jobs. If it passes, the three jobs below run in parallel:
 #
 #   1. lint           the lint checks, run from .pre-commit-config.yaml: ruff (lint and format),
-#                     the lockfile, shell scripts, the Dockerfile, the workflow files and the
-#                     compose file. The same config runs on your machine at commit and push
+#                     the lockfile, shell scripts, the Dockerfile, the workflow files, the
+#                     compose file and a gitleaks scan of the whole git history. The same config runs on your machine at commit and push
 #                     (docs/RUNBOOK.md section 9), so the rules are defined in one place, and
 #                     this job is what makes them binding: a hook can be skipped, this cannot.
 #   2. test-linux     the Python test suite on Linux (required),
@@ -42,6 +42,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the secret scan reads every commit, not just the latest
 
       # setup-uv publishes exact releases only: there is no floating v10 tag to point at.
       - uses: astral-sh/setup-uv@v10.4.0
@@ -59,6 +61,12 @@ jobs:
 
       - name: Docker-based lint checks (push-stage hooks)
         run: uvx "pre-commit@$PRE_COMMIT_VERSION" run --all-files --hook-stage pre-push --show-diff-on-failure --color always
+
+      # Nothing is staged in CI, so the commit-stage gitleaks hook has nothing to look at: this
+      # stage scans every commit instead. A real finding means rotating the credential, not just
+      # deleting the line: it is already in the history.
+      - name: Secret scan (gitleaks, whole git history)
+        run: uvx "pre-commit@$PRE_COMMIT_VERSION" run --all-files --hook-stage manual --show-diff-on-failure --color always
 
   test-linux:
     name: Tests (ubuntu-latest)
